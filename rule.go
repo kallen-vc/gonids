@@ -72,6 +72,9 @@ type Rule struct {
 	Xbits []*Xbit
 	// Flowints is a slice of Flowint
 	Flowints []*Flowint
+	// AppLayerProtocols is a slice of AppLayerProtocol. A rule may check more than one,
+	// e.g. app-layer-protocol:!tls; app-layer-protocol:!http;
+	AppLayerProtocols []*AppLayerProtocol
 	// Hostbits is a slice of Hostbit.
 	Hostbits []*Hostbit
 	// IPReps is a slice of IPRep.
@@ -142,6 +145,14 @@ type Xbit struct {
 	// Expire should be an int, default 0 value makes stringer difficult because this is an
 	// optional parameter. If we can confirm that this must be > 0 we can convert to int.
 	Expire string
+}
+
+// AppLayerProtocol describes an app-layer-protocol option: app-layer-protocol:[!]<protocol>[,<mode>];
+type AppLayerProtocol struct {
+	Negate   bool
+	Protocol string
+	// Mode is optional, e.g. final, original, either, to_server, to_client or direction.
+	Mode string
 }
 
 // Hostbit describes a hostbit. A hostbit consists of an Action, a Name and an optional Direction.
@@ -1745,6 +1756,21 @@ func (xb Xbit) String() string {
 	return s.String()
 }
 
+// String returns a string for an AppLayerProtocol.
+func (ap AppLayerProtocol) String() string {
+	var s strings.Builder
+	s.WriteString("app-layer-protocol:")
+	if ap.Negate {
+		s.WriteString("!")
+	}
+	s.WriteString(ap.Protocol)
+	if ap.Mode != "" {
+		fmt.Fprintf(&s, ",%s", ap.Mode)
+	}
+	s.WriteString(";")
+	return s.String()
+}
+
 // String returns a string for a Hostbit.
 func (hb Hostbit) String() string {
 	var s strings.Builder
@@ -1873,8 +1899,25 @@ func (r Rule) String() string {
 		}
 		tagNames = append(tagNames, k)
 	}
+	// app-layer-protocol may repeat, so it lives outside Tags. Sort it in among the tags
+	// so its position in the output is the same as when it was a tag.
+	const appLayerProtocolKey = "app-layer-protocol"
+	if len(r.AppLayerProtocols) > 0 {
+		if _, ok := r.Tags[appLayerProtocolKey]; !ok {
+			tagNames = append(tagNames, appLayerProtocolKey)
+		}
+	}
 	sort.Strings(tagNames)
 	for _, k := range tagNames {
+		if k == appLayerProtocolKey && len(r.AppLayerProtocols) > 0 {
+			if v, ok := r.Tags[k]; ok {
+				fmt.Fprintf(&s, "%s:%s; ", k, tagValue(k, v))
+			}
+			for _, ap := range r.AppLayerProtocols {
+				fmt.Fprintf(&s, "%s ", ap)
+			}
+			continue
+		}
 		fmt.Fprintf(&s, "%s:%s; ", k, tagValue(k, r.Tags[k]))
 	}
 

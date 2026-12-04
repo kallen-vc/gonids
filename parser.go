@@ -447,6 +447,20 @@ func parseFlowint(s string) (*Flowint, error) {
 	return fi, nil
 }
 
+// parseAppLayerProtocol parses the value of an app-layer-protocol option, <protocol>[,<mode>],
+// without its leading !.
+func parseAppLayerProtocol(s string) (*AppLayerProtocol, error) {
+	proto, mode, _ := strings.Cut(s, ",")
+	ap := &AppLayerProtocol{
+		Protocol: strings.TrimSpace(proto),
+		Mode:     strings.TrimSpace(mode),
+	}
+	if ap.Protocol == "" {
+		return nil, fmt.Errorf("app-layer-protocol requires a protocol: %q", s)
+	}
+	return ap, nil
+}
+
 // parseHostbit parses a hostbit (hostbits:<action>,<name>[,<direction>]).
 func parseHostbit(s string) (*Hostbit, error) {
 	parts := strings.Split(s, ",")
@@ -1221,7 +1235,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 	key.value = strings.ToLower(key.value)
 	switch {
 	// TODO: Many of these simple tags could be factored into nicer structures.
-	case inSlice(key.value, []string{"classtype", "flow", "tag", "priority", "app-layer-protocol", "app-layer-state",
+	case inSlice(key.value, []string{"classtype", "flow", "tag", "priority", "app-layer-state",
 		"flags", "ipopts", "ip_proto", "geoip", "fragbits", "fragoffset", "tos",
 		"window", "app-layer-event", "decode-event", "stream-event", "engine-event", "snmp.version",
 		"dnp3_func", "dnp3_ind", "krb5_err_code", "dns.opcode",
@@ -1630,6 +1644,22 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 			return fmt.Errorf("error parsing flowint: %v", err)
 		}
 		r.Flowints = append(r.Flowints, fi)
+	case key.value == "app-layer-protocol":
+		nextItem := l.nextItem()
+		negate := false
+		if nextItem.typ == itemNot {
+			negate = true
+			nextItem = l.nextItem()
+		}
+		if nextItem.typ != itemOptionValue && nextItem.typ != itemOptionValueString {
+			return fmt.Errorf("no valid value for %s tag", key.value)
+		}
+		ap, err := parseAppLayerProtocol(nextItem.value)
+		if err != nil {
+			return err
+		}
+		ap.Negate = negate
+		r.AppLayerProtocols = append(r.AppLayerProtocols, ap)
 	case key.value == "hostbits":
 		nextItem := l.nextItem()
 		hb, err := parseHostbit(nextItem.value)
