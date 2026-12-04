@@ -4250,8 +4250,31 @@ func TestParseRule(t *testing.T) {
 				Revision:    1,
 				Description: "SURICATA Port 80 but not HTTP",
 				Tags: map[string]string{
-					"flow":               "to_server",
-					"app-layer-protocol": "!http",
+					"flow": "to_server",
+				},
+				AppLayerProtocols: []*AppLayerProtocol{{Negate: true, Protocol: "http"}},
+			},
+		},
+		{
+			name: "repeated app-layer-protocol",
+			rule: `alert tcp any any -> any any (msg:"not TLS or HTTP"; app-layer-protocol:!tls; app-layer-protocol:!http,final; sid:1; rev:1;)`,
+			want: &Rule{
+				Action:   "alert",
+				Protocol: "tcp",
+				Source: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				SID:         1,
+				Revision:    1,
+				Description: "not TLS or HTTP",
+				AppLayerProtocols: []*AppLayerProtocol{
+					{Negate: true, Protocol: "tls"},
+					{Negate: true, Protocol: "http", Mode: "final"},
 				},
 			},
 		},
@@ -6194,5 +6217,27 @@ func TestParseUnquotedPCREMatchesQuoted(t *testing.T) {
 				t.Errorf("String() = %q; want %q", got, tt.quoted)
 			}
 		})
+	}
+}
+
+func TestRepeatedAppLayerProtocolRoundTrip(t *testing.T) {
+	for _, rule := range []string{
+		`alert tcp $CANARY_NET any -> any any (msg:"egress"; flow:established,to_server; app-layer-protocol:!tls; app-layer-protocol:!http; classtype:policy-violation; sid:1900000001; rev:4;)`,
+		`alert tcp any any -> any any (msg:"one with mode"; app-layer-event:applayer_mismatch_protocol_both_directions; app-layer-protocol:tls,either; app-layer-state:to_server; sid:1; rev:1;)`,
+	} {
+		r, err := ParseRule(rule)
+		if err != nil {
+			t.Fatalf("ParseRule(%q) unexpected error: %v", rule, err)
+		}
+		if got := r.String(); got != rule {
+			t.Errorf("String() = %q; want %q", got, rule)
+		}
+	}
+}
+
+func TestParseAppLayerProtocolWithoutProtocol(t *testing.T) {
+	rule := `alert tcp any any -> any any (msg:"no protocol"; app-layer-protocol:,final; sid:1; rev:1;)`
+	if _, err := ParseRule(rule); err == nil {
+		t.Errorf("ParseRule(%q) got no error", rule)
 	}
 }
