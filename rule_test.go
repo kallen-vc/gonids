@@ -211,6 +211,14 @@ func TestContentOptionString(t *testing.T) {
 			},
 			want: "http_uri;",
 		},
+		{
+			name: "replace string value",
+			input: ContentOption{
+				Name:  "replace",
+				Value: "bar",
+			},
+			want: `replace:"bar";`,
+		},
 	} {
 		got := tt.input.String()
 		if got != tt.want {
@@ -343,6 +351,11 @@ func TestNetString(t *testing.T) {
 			input: []string{"192.168.0.0/16", "![192.168.86.0/24,192.168.87.0/24]"},
 			want:  "[192.168.0.0/16,![192.168.86.0/24,192.168.87.0/24]]",
 		},
+		{
+			name:  "single list item",
+			input: []string{"1.1.1.1,1.1.1.2"},
+			want:  "[1.1.1.1,1.1.1.2]",
+		},
 	} {
 		got := netString(tt.input)
 		if got != tt.want {
@@ -397,6 +410,16 @@ func TestNetworkString(t *testing.T) {
 				Ports:      []string{"$HTTP_PORTS", "!53", "$BAR_PORTS"},
 			},
 			want: "![192.168.0.0/16,[192.168.86.0/24,192.168.87.0/24]] [$HTTP_PORTS,!53,$BAR_PORTS]",
+		},
+		{
+			name: "negated list as single item",
+			input: Network{
+				NegateNets:  true,
+				Nets:        []string{"1.1.1.1,1.1.1.2"},
+				NegatePorts: true,
+				Ports:       []string{"80,443"},
+			},
+			want: "![1.1.1.1,1.1.1.2] ![80,443]",
 		},
 	} {
 		got := tt.input.String()
@@ -1424,10 +1447,106 @@ func TestRuleString(t *testing.T) {
 			},
 			want: `alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"chained transforms test"; http.uri; to_lowercase; url_decode; content:"foo"; sid:1234; rev:2;)`,
 		},
+		{
+			name: "rule with quotes and semicolons in msg",
+			input: Rule{
+				Action:   "alert",
+				Protocol: "dns",
+				Source: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				SID:         1337,
+				Revision:    2,
+				Description: `DNS query for evil"; flowbits:noalert; reference:url,x`,
+			},
+			want: `alert dns any any -> any any (msg:"DNS query for evil\"\; flowbits:noalert\; reference:url,x"; sid:1337; rev:2;)`,
+		},
+		{
+			name: "rule with filemagic",
+			input: Rule{
+				Action:   "alert",
+				Protocol: "http",
+				Source: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				SID:         1337,
+				Revision:    2,
+				Description: "test filemagic",
+				Tags: map[string]string{
+					"fileext":   "jpg",
+					"filemagic": "PE32 executable",
+				},
+			},
+			want: `alert http any any -> any any (msg:"test filemagic"; fileext:jpg; filemagic:"PE32 executable"; sid:1337; rev:2;)`,
+		},
+		{
+			name: "rule with negated filemagic",
+			input: Rule{
+				Action:   "alert",
+				Protocol: "http",
+				Source: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				SID:         1337,
+				Revision:    2,
+				Description: "test negated filemagic",
+				Tags: map[string]string{
+					"filemagic": "!PE32 executable",
+				},
+			},
+			want: `alert http any any -> any any (msg:"test negated filemagic"; filemagic:!"PE32 executable"; sid:1337; rev:2;)`,
+		},
 	} {
 		got := tt.input.String()
 		if got != tt.want {
 			t.Fatalf("%s: got %v -- expected %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestRuleStringTagOrder(t *testing.T) {
+	r := Rule{
+		Action:   "alert",
+		Protocol: "tcp",
+		Source: Network{
+			Nets:  []string{"$HOME_NET"},
+			Ports: []string{"any"},
+		},
+		Destination: Network{
+			Nets:  []string{"$EXTERNAL_NET"},
+			Ports: []string{"any"},
+		},
+		SID:         1337,
+		Revision:    2,
+		Description: "foo",
+		Tags: map[string]string{
+			"flow":               "to_server",
+			"classtype":          "trojan-activity",
+			"app-layer-protocol": "!tls",
+			"flags":              "S,12",
+			"dsize":              ">11",
+		},
+	}
+	want := `alert tcp $HOME_NET any -> $EXTERNAL_NET any (msg:"foo"; flow:to_server; app-layer-protocol:!tls; classtype:trojan-activity; dsize:>11; flags:S,12; sid:1337; rev:2;)`
+	// Map iteration order is random, so check several times.
+	for i := 0; i < 20; i++ {
+		if got := r.String(); got != want {
+			t.Fatalf("got %v -- expected %v", got, want)
 		}
 	}
 }
@@ -2086,10 +2205,13 @@ func TestDatasetAndDataRepString(t *testing.T) {
 			},
 			&DataRep{
 				DataPosition: dnsQuery5,
-				Name:         "bad_domains",
-				Operator:     ">",
-				Value:        10,
-				Options:      []string{"load bad_domains.rep", "type string"},
+				Transforms: []*Transform{
+					{Name: "to_lowercase"},
+				},
+				Name:     "bad_domains",
+				Operator: ">",
+				Value:    10,
+				Options:  []string{"load bad_domains.rep", "type string"},
 			},
 		},
 		SID:      12001201,
@@ -2242,6 +2364,101 @@ func TestMatchersString(t *testing.T) {
 			want: `file.data; gunzip:max-size 1024; content:"MZ"; bsize:>64;`,
 		},
 		{
+			name: "same_sticky_buffer_with_different_transforms",
+			input: Matchers{
+				&Content{
+					DataPosition: httpURI,
+					Pattern:      []byte("/A"),
+				},
+				&Content{
+					DataPosition: httpURI,
+					Transforms: Transforms{
+						{Name: "to_lowercase"},
+					},
+					Pattern: []byte("/admin"),
+				},
+				&LenMatch{
+					DataPosition: httpURI,
+					Kind:         bSize,
+					Operator:     ">",
+					Num:          6,
+				},
+				&Content{
+					DataPosition: httpURI,
+					Pattern:      []byte("/X"),
+				},
+			},
+			want: `http.uri; content:"/A"; to_lowercase; content:"/admin"; bsize:>6; http.uri; content:"/X";`,
+		},
+		{
+			name: "same_sticky_buffer_with_chained_transforms",
+			input: Matchers{
+				&Content{
+					DataPosition: httpURI,
+					Transforms: Transforms{
+						{Name: "to_lowercase"},
+					},
+					Pattern: []byte("/a"),
+				},
+				&Content{
+					DataPosition: httpURI,
+					Transforms: Transforms{
+						{Name: "to_lowercase"},
+						{Name: "url_decode"},
+					},
+					Pattern: []byte("/b"),
+				},
+			},
+			want: `http.uri; to_lowercase; content:"/a"; url_decode; content:"/b";`,
+		},
+		{
+			name: "multi_buffer_selected_again",
+			input: Matchers{
+				&Content{
+					DataPosition: httpRequestHeader,
+					Transforms: Transforms{
+						{Name: "header_lowercase"},
+					},
+					Pattern: []byte("x-config: END"),
+				},
+				&LenMatch{
+					DataPosition: httpRequestHeader,
+					Kind:         bSize,
+					Num:          13,
+				},
+				&Content{
+					DataPosition: httpRequestHeader,
+					DataInstance: 1,
+					Transforms: Transforms{
+						{Name: "header_lowercase"},
+					},
+					Pattern: []byte("x-id: "),
+				},
+			},
+			want: `http.request_header; header_lowercase; content:"x-config|3A| END"; bsize:13; http.request_header; header_lowercase; content:"x-id|3A| ";`,
+		},
+		{
+			name: "entropy_in_reselected_multi_buffer",
+			input: Matchers{
+				&Content{
+					DataPosition: fileData,
+					Pattern:      []byte("a"),
+				},
+				&Entropy{
+					DataPosition: fileData,
+					DataInstance: 1,
+					Operator:     ">",
+					Value:        5,
+				},
+				&Content{
+					DataPosition: fileData,
+					DataInstance: 1,
+					Pattern:      []byte("b"),
+				},
+			},
+			want: `file_data; content:"a"; file_data; entropy:value > 5; content:"b";`,
+		},
+		{
 			name: "directional_sticky_buffers_switching_direction",
 			input: Matchers{
 				&Content{
@@ -2272,6 +2489,31 @@ func TestMatchersString(t *testing.T) {
 				},
 			},
 			want: `frame:smtp.command_line; content:"MAIL FROM"; frame:smtp.response_line; pcre:"/^250 /";`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.input.String(); got != tt.want {
+				t.Errorf("got %q; want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAbsentString(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input Absent
+		want  string
+	}{
+		{
+			name:  "bare_absent",
+			input: Absent{},
+			want:  "absent;",
+		},
+		{
+			name:  "absent_or_else",
+			input: Absent{OrElse: true},
+			want:  "absent:or_else;",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

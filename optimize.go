@@ -100,7 +100,11 @@ func (r *Rule) SnortURILenFix() bool {
 	var modified bool
 	// Update this once we parse urilen in a better structure.
 	for _, l := range r.LenMatchers() {
-		if l.Kind == uriLen && l.Operator == "<>" {
+		// Only urilen takes the norm and raw options, leave dsize, itype, etc. alone.
+		if l.Kind != uriLen {
+			continue
+		}
+		if l.Operator == "<>" {
 			l.Min--
 			l.Max++
 			modified = true
@@ -139,7 +143,19 @@ func (r *Rule) SnortHTTPHeaderFix() bool {
 			if c.SnortHTTPHeader() {
 				modified = true
 				c.Pattern = bytes.TrimSuffix(c.Pattern, []byte("\r\n"))
-				if err := r.InsertMatcher(&ByteMatch{Kind: isDataAt, Negate: true, NumBytes: "1"}, i+1); err != nil {
+				// The isdataat must be relative to this content and stay in its
+				// buffer, otherwise it checks the start of the packet payload.
+				m := &ByteMatch{
+					DataPosition:  c.DataPosition,
+					FrameName:     c.FrameName,
+					DataDirection: c.DataDirection,
+					DataInstance:  c.DataInstance,
+					Kind:          isDataAt,
+					Negate:        true,
+					NumBytes:      "1",
+					Options:       []string{"relative"},
+				}
+				if err := r.InsertMatcher(m, i+1); err != nil {
 					return false
 				}
 				// Skip the isdataat we just inserted.

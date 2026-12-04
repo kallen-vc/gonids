@@ -30,10 +30,14 @@ import (
 	"strings"
 )
 
-// hexRE matches on hexadecimal content like |41 41 41| for example. It is
-// anchored so parseContent only tries a match at the current pipe instead of
-// scanning the rest of the content.
-var hexRE = regexp.MustCompile(`(?i)^(\|(?:\s*[a-f0-9]{2}\s*)+\|)`)
+// hexRE matches on hexadecimal content like |41 41 41| for example. Like
+// Suricata, spaces and commas are skipped between hex digits, so |4 1| and
+// |41,42| are hex too. It is anchored so parseContent only tries a match at the
+// current pipe instead of scanning the rest of the content.
+var hexRE = regexp.MustCompile(`(?i)^(\|(?:[\s,]*[a-f0-9][\s,]*[a-f0-9])+[\s,]*\|)`)
+
+// hexSepReplacer drops the separators hexRE allows between hex digits.
+var hexSepReplacer = strings.NewReplacer(" ", "", ",", "")
 
 // metaSplitRE matches string in metadata.
 var metaSplitRE = regexp.MustCompile(`,\s*`)
@@ -99,6 +103,29 @@ var appLayerProtocols = []string{
 	"websocket",
 }
 
+// multiBuffers are the sticky buffers Suricata 7+ supports multiple buffer
+// matching for: "dns.query; content:A; dns.query; content:B;" lets A and B
+// match in different queries, unlike "dns.query; content:A; content:B;".
+var multiBuffers = []string{
+	"dns.additionals.rrname", "dns.answer.name", "dns.answers.rrname", "dns.authorities.rrname",
+	"dns.queries.rrname", "dns.query", "dns_query", "dns.query.name",
+	"email.received", "email.url",
+	"file.data", "file_data", "file.magic", "file.name",
+	"ftp.completion_code", "ftp.reply",
+	"http.request_header", "http.response_header", "http2.header_name",
+	"ike.vendor",
+	"krb5.cname", "krb5_cname", "krb5.sname", "krb5_sname",
+	"ldap.request.attribute_type", "ldap.responses.attribute_type", "ldap.responses.dn", "ldap.responses.message",
+	"mdns.additionals.rrname", "mdns.answers.rrname", "mdns.authorities.rrname", "mdns.queries.rrname",
+	"mqtt.subscribe.topic", "mqtt.unsubscribe.topic",
+	"quic.cyu.hash", "quic.cyu.string",
+	"sdp.attribute", "sdp.bandwidth", "sdp.media.connection_data", "sdp.media.encryption_key",
+	"sdp.media.media", "sdp.media.media_info", "sdp.repeat_time", "sdp.time",
+	"sip.content_length", "sip.content_type", "sip.from", "sip.to", "sip.user_agent", "sip.via",
+	"smtp.rcpt_to",
+	"tls.alpn", "tls.certs", "tls.subjectaltname",
+}
+
 // parseContent decodes rule content match. For now it only takes care of escaped and hex
 // encoded content.
 func parseContent(content string) ([]byte, error) {
@@ -124,7 +151,7 @@ func parseContent(content string) ([]byte, error) {
 			// A hex block only starts at an unescaped pipe; anything that
 			// doesn't match hexRE here is a literal pipe.
 			if loc := hexRE.FindStringIndex(content[i:]); loc != nil {
-				r, err := hex.DecodeString(strings.ReplaceAll(strings.Trim(content[i:i+loc[1]], "|"), " ", ""))
+				r, err := hex.DecodeString(hexSepReplacer.Replace(content[i+1 : i+loc[1]-1]))
 				if err != nil {
 					return nil, fmt.Errorf("invalid hex content %q: %v", content[i:i+loc[1]], err)
 				}
@@ -420,6 +447,78 @@ func parseFlowint(s string) (*Flowint, error) {
 	return fi, nil
 }
 
+// parseHostbit parses a hostbit (hostbits:<action>,<name>[,<direction>]).
+func parseHostbit(s string) (*Hostbit, error) {
+	parts := strings.Split(s, ",")
+	// Ensure all actions are of valid type.
+	a := strings.ToLower(strings.TrimSpace(parts[0]))
+	if !inSlice(a, []string{"noalert", "set", "unset", "toggle", "isset", "isnotset"}) {
+		return nil, fmt.Errorf("invalid action for hostbits: %s", a)
+	}
+	hb := &Hostbit{
+		Action: a,
+	}
+	if hb.Action == "noalert" {
+		if len(parts) > 1 {
+			return nil, fmt.Errorf("noalert shouldn't have a name: %s", s)
+		}
+		return hb, nil
+	}
+	if len(parts) < 2 || strings.TrimSpace(parts[1]) == "" {
+		return nil, fmt.Errorf("%s requires a name", hb.Action)
+	}
+	if len(parts) > 3 {
+		return nil, fmt.Errorf("wrong number of parts for hostbits: %s", s)
+	}
+	hb.Name = strings.TrimSpace(parts[1])
+	if len(parts) == 3 {
+		d := strings.ToLower(strings.TrimSpace(parts[2]))
+		if !inSlice(d, []string{"src", "dst", "both"}) {
+			return nil, fmt.Errorf("invalid direction for hostbits: %s", d)
+		}
+		hb.Direction = d
+	}
+	return hb, nil
+}
+
+// parseIPRep parses an iprep option (iprep:<side>,<category>,<operator>,<score>
+// or iprep:<side>,<category>,<isset|isnotset>).
+func parseIPRep(s string) (*IPRep, error) {
+	parts := strings.Split(s, ",")
+	if len(parts) != 3 && len(parts) != 4 {
+		return nil, fmt.Errorf("wrong number of parts for iprep: %s", s)
+	}
+	side := strings.ToLower(strings.TrimSpace(parts[0]))
+	if !inSlice(side, []string{"any", "src", "dst", "both"}) {
+		return nil, fmt.Errorf("invalid side for iprep: %s", side)
+	}
+	ir := &IPRep{
+		Side:     side,
+		Category: strings.TrimSpace(parts[1]),
+	}
+	if ir.Category == "" {
+		return nil, fmt.Errorf("iprep requires a category: %s", s)
+	}
+	op := strings.ToLower(strings.TrimSpace(parts[2]))
+	if len(parts) == 3 {
+		if !inSlice(op, []string{"isset", "isnotset"}) {
+			return nil, fmt.Errorf("invalid mode for iprep: %s", op)
+		}
+		ir.Operator = op
+		return ir, nil
+	}
+	if !inSlice(op, []string{">=", "<=", ">", "<", "!=", "!", "="}) {
+		return nil, fmt.Errorf("invalid operator for iprep: %s", op)
+	}
+	ir.Operator = op
+	score := strings.TrimSpace(parts[3])
+	if _, err := strconv.ParseUint(score, 10, 8); err != nil {
+		return nil, fmt.Errorf("invalid score for iprep: %s", score)
+	}
+	ir.Score = score
+	return ir, nil
+}
+
 // parseDataset parses a dataset option.
 func parseDataset(s string) (*Dataset, error) {
 	parts := strings.Split(s, ",")
@@ -479,6 +578,94 @@ func parseDataRep(s string) (*DataRep, error) {
 		dr.Options = append(dr.Options, opt)
 	}
 	return dr, nil
+}
+
+// entropyFloat matches the numbers accepted for an entropy value (e.g. 7, 4.037, .5, 1e-2).
+const entropyFloat = `[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`
+
+// entropyRangeRE matches an entropy range value (e.g. 4-6, 4<>6, !4-6).
+var entropyRangeRE = regexp.MustCompile(`^(!?)(` + entropyFloat + `)\s*(?:-|<>)\s*(` + entropyFloat + `)$`)
+
+// entropyCmpRE matches an entropy value with an optional comparison operator (e.g. 7, = 7, <=4.037).
+var entropyCmpRE = regexp.MustCompile(`^(>=|<=|!=|=|>|<)?\s*(` + entropyFloat + `)$`)
+
+// parseEntropy parses an entropy option: [bytes <int>], [offset <int>], value <entropy-spec>.
+// Options are comma separated, may appear in any order, and value is required.
+func parseEntropy(s string) (*Entropy, error) {
+	e := new(Entropy)
+	seen := make(map[string]bool)
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return nil, fmt.Errorf("empty option in entropy: %s", s)
+		}
+		name, val := p, ""
+		if i := strings.IndexAny(p, " \t"); i >= 0 {
+			name, val = p[:i], strings.TrimSpace(p[i:])
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("entropy %s already set: %s", name, s)
+		}
+		seen[name] = true
+		switch name {
+		case "bytes":
+			n, err := strconv.ParseInt(val, 10, 32)
+			if err != nil {
+				return nil, fmt.Errorf("invalid entropy bytes: %q", val)
+			}
+			e.Bytes = int(n)
+		case "offset":
+			n, err := strconv.Atoi(val)
+			if err != nil || n < -65535 || n > 65535 {
+				return nil, fmt.Errorf("invalid entropy offset, must be between -65535 and 65535: %q", val)
+			}
+			e.Offset = n
+		case "value":
+			if err := parseEntropyValue(e, val); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("unknown entropy option: %q", p)
+		}
+	}
+	if !seen["value"] {
+		return nil, fmt.Errorf("entropy requires a value: %s", s)
+	}
+	return e, nil
+}
+
+// parseEntropyValue parses the <entropy-spec> of an entropy value option into e.
+func parseEntropyValue(e *Entropy, s string) error {
+	if m := entropyRangeRE.FindStringSubmatch(s); m != nil {
+		lo, err := strconv.ParseFloat(m[2], 64)
+		if err != nil {
+			return fmt.Errorf("invalid entropy value: %q", s)
+		}
+		hi, err := strconv.ParseFloat(m[3], 64)
+		if err != nil {
+			return fmt.Errorf("invalid entropy value: %q", s)
+		}
+		if hi <= lo {
+			return fmt.Errorf("entropy range upper bound must be greater than lower bound: %q", s)
+		}
+		e.Operator = "<>"
+		if m[1] == "!" {
+			e.Operator = "!<>"
+		}
+		e.Min, e.Max = lo, hi
+		return nil
+	}
+	m := entropyCmpRE.FindStringSubmatch(s)
+	if m == nil {
+		return fmt.Errorf("invalid entropy value: %q", s)
+	}
+	v, err := strconv.ParseFloat(m[2], 64)
+	if err != nil {
+		return fmt.Errorf("invalid entropy value: %q", s)
+	}
+	e.Operator = m[1]
+	e.Value = v
+	return nil
 }
 
 // parseThreshold parses a threshold option.
@@ -762,6 +949,28 @@ func unquote(s string) string {
 	return strings.ReplaceAll(s, `\"`, `"`)
 }
 
+// unescapeMsg resolves the escaped backslashes, quotes, and semicolons of a
+// msg value, like Suricata does, so Description holds the message text itself.
+func unescapeMsg(s string) string {
+	if strings.IndexByte(s, '\\') < 0 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '\\' || s[i+1] == '"' || s[i+1] == ';') {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// escapeMsg escapes the backslashes, quotes, and semicolons of a Description
+// so they cannot end the msg string or the option when the rule is parsed again.
+func escapeMsg(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, `;`, `\;`).Replace(s)
+}
+
 func inSlice(str string, strings []string) bool {
 	for _, k := range strings {
 		if str == k {
@@ -825,6 +1034,12 @@ func (r *Rule) network(key item) error {
 	// Identify if the whole network component is negated.
 	tmp := strings.TrimPrefix(val, "!")
 	negated := len(tmp) < len(val)
+	// Like Suricata, a leading ! in an unbracketed list such as !1.1.1.1,2.2.2.2
+	// only negates the first entry, so keep it on that entry.
+	if negated && !strings.HasPrefix(tmp, "[") && strings.Contains(tmp, ",") {
+		negated = false
+		tmp = val
+	}
 
 	// This is a hack. We use a regexp to replace the outer `,` with `___`
 	// to give us a discrete string to split on, avoiding the inner `,`.
@@ -980,6 +1195,8 @@ type parseState struct {
 	dataDirection string
 	// activeTransforms are the transforms applied to the matchers that follow.
 	activeTransforms []*Transform
+	// dataInstance counts back to back selections of the same multi-buffer.
+	dataInstance int
 }
 
 // cloneTransforms returns a deep copy of the active transforms slice so that
@@ -1004,7 +1221,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 	key.value = strings.ToLower(key.value)
 	switch {
 	// TODO: Many of these simple tags could be factored into nicer structures.
-	case inSlice(key.value, []string{"classtype", "flow", "tag", "priority", "app-layer-protocol",
+	case inSlice(key.value, []string{"classtype", "flow", "tag", "priority", "app-layer-protocol", "app-layer-state",
 		"flags", "ipopts", "ip_proto", "geoip", "fragbits", "fragoffset", "tos",
 		"window", "app-layer-event", "decode-event", "stream-event", "engine-event", "snmp.version",
 		"dnp3_func", "dnp3_ind", "krb5_err_code", "dns.opcode",
@@ -1012,7 +1229,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		"filemagic", "fileext", "filemd5", "filesha1", "filesha256", "filename", "ftpdata_command",
 		"dce_iface", "dce_opnum", "dcerpc.iface", "dcerpc.opnum",
 		"lua", "luajit",
-		"asn1", "entropy"}):
+		"asn1", "config", "rpc"}):
 		nextItem := l.nextItem()
 		negate := false
 		if nextItem.typ == itemNot {
@@ -1061,7 +1278,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 			return fmt.Errorf("error parsing requires: %v", err)
 		}
 		r.Requires = req
-	case inSlice(key.value, []string{"sameip", "tls.store", "ftpbounce", "noalert", "filestore",
+	case inSlice(key.value, []string{"sameip", "tls.store", "ftpbounce", "noalert", "alert", "bypass", "filestore",
 		"tls_cert_expired", "tls_cert_valid", "tls.cert_expired", "tls.cert_valid", "prefilter"}):
 		r.Statements = append(r.Statements, key.value)
 	case inSlice(key.value, tlsTags):
@@ -1144,7 +1361,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		if nextItem.typ != itemOptionValueString {
 			return errors.New("no value for option msg")
 		}
-		r.Description = nextItem.value
+		r.Description = unescapeMsg(nextItem.value)
 	case key.value == "frame":
 		nextItem := l.nextItem()
 		if nextItem.typ != itemOptionValue || strings.TrimSpace(nextItem.value) == "" {
@@ -1154,7 +1371,9 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		st.dataPosition = framePos
 		st.frameName = strings.TrimSpace(nextItem.value)
 		st.dataDirection = ""
+		st.dataInstance = 0
 	case isStickyBuffer(key.value):
+		prevPos, prevDir := st.dataPosition, st.dataDirection
 		st.activeTransforms = nil
 		st.frameName = ""
 		st.dataDirection = ""
@@ -1171,6 +1390,13 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 				return fmt.Errorf("invalid direction %q for sticky buffer %s", nextItem.value, key.value)
 			}
 			st.dataDirection = dir
+		}
+		// Suricata 7+ inspects each selection of a multi-buffer as a separate
+		// instance, so selecting the active one again is not a no-op.
+		if inSlice(key.value, multiBuffers) && d == prevPos && st.dataDirection == prevDir {
+			st.dataInstance++
+		} else {
+			st.dataInstance = 0
 		}
 	case inSlice(key.value, []string{"dotprefix", "to_lowercase", "to_uppercase", "header_lowercase", "url_decode", "strip_whitespace", "compress_whitespace", "strip_pseudo_headers", "to_sha1", "to_sha256", "to_md5", "domain", "tld"}):
 		st.activeTransforms = append(st.activeTransforms, &Transform{Name: key.value})
@@ -1208,6 +1434,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 				DataPosition:  st.dataPosition,
 				FrameName:     st.frameName,
 				DataDirection: st.dataDirection,
+				DataInstance:  st.dataInstance,
 				Pattern:       c,
 				Negate:        negate,
 				Options:       options,
@@ -1215,7 +1442,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 			}
 			r.Matchers = append(r.Matchers, con)
 		} else {
-			return fmt.Errorf("invalid type %q for option content", nextItem.typ)
+			return fmt.Errorf("invalid type %v for option content", nextItem.typ)
 		}
 	case inSlice(key.value, []string{"http_cookie", "http_raw_cookie", "http_method", "http_header", "http_raw_header",
 		"http_uri", "http_raw_uri", "http_user_agent", "http_stat_code", "http_stat_msg",
@@ -1235,6 +1462,17 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 			return fmt.Errorf("no value for content option %s", key.value)
 		}
 
+		lastContent.Options = append(lastContent.Options, &ContentOption{Name: key.value, Value: nextItem.value})
+
+	case key.value == "replace":
+		lastContent := r.LastContent()
+		if lastContent == nil {
+			return fmt.Errorf("invalid content option %q with no content match", key.value)
+		}
+		nextItem := l.nextItem()
+		if nextItem.typ != itemOptionValueString {
+			return fmt.Errorf("no value for content option %s", key.value)
+		}
 		lastContent.Options = append(lastContent.Options, &ContentOption{Name: key.value, Value: nextItem.value})
 
 	case key.value == "fast_pattern":
@@ -1283,7 +1521,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 			// Suricata also accepts an unquoted pcre, e.g. pcre:/foo"bar/i; and uses it as is.
 			value = nextItem.value
 		default:
-			return fmt.Errorf("invalid type %q for option pcre", nextItem.typ)
+			return fmt.Errorf("invalid type %v for option pcre", nextItem.typ)
 		}
 		p, err := parsePCRE(value)
 		if err != nil {
@@ -1292,6 +1530,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		p.DataPosition = st.dataPosition
 		p.FrameName = st.frameName
 		p.DataDirection = st.dataDirection
+		p.DataInstance = st.dataInstance
 		p.Negate = negate
 		p.Transforms = st.cloneTransforms()
 		r.Matchers = append(r.Matchers, p)
@@ -1352,6 +1591,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		b.DataPosition = st.dataPosition
 		b.FrameName = st.frameName
 		b.DataDirection = st.dataDirection
+		b.DataInstance = st.dataInstance
 
 		r.Matchers = append(r.Matchers, b)
 	case inSlice(key.value, allLenMatchTypeNames()):
@@ -1367,6 +1607,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		m.DataPosition = st.dataPosition
 		m.FrameName = st.frameName
 		m.DataDirection = st.dataDirection
+		m.DataInstance = st.dataInstance
 		r.Matchers = append(r.Matchers, m)
 	case key.value == "flowbits":
 		nextItem := l.nextItem()
@@ -1389,6 +1630,20 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 			return fmt.Errorf("error parsing flowint: %v", err)
 		}
 		r.Flowints = append(r.Flowints, fi)
+	case key.value == "hostbits":
+		nextItem := l.nextItem()
+		hb, err := parseHostbit(nextItem.value)
+		if err != nil {
+			return fmt.Errorf("error parsing hostbits: %v", err)
+		}
+		r.Hostbits = append(r.Hostbits, hb)
+	case key.value == "iprep":
+		nextItem := l.nextItem()
+		ir, err := parseIPRep(nextItem.value)
+		if err != nil {
+			return fmt.Errorf("error parsing iprep: %v", err)
+		}
+		r.IPReps = append(r.IPReps, ir)
 	case key.value == "dataset":
 		nextItem := l.nextItem()
 		if nextItem.typ != itemOptionValue {
@@ -1401,6 +1656,7 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		ds.DataPosition = st.dataPosition
 		ds.FrameName = st.frameName
 		ds.DataDirection = st.dataDirection
+		ds.DataInstance = st.dataInstance
 		ds.Transforms = st.cloneTransforms()
 		r.Matchers = append(r.Matchers, ds)
 	case key.value == "datarep":
@@ -1415,8 +1671,45 @@ func (r *Rule) option(key item, l *lexer, st *parseState) error {
 		dr.DataPosition = st.dataPosition
 		dr.FrameName = st.frameName
 		dr.DataDirection = st.dataDirection
+		dr.DataInstance = st.dataInstance
 		dr.Transforms = st.cloneTransforms()
 		r.Matchers = append(r.Matchers, dr)
+	case key.value == "entropy":
+		nextItem := l.nextItem()
+		if nextItem.typ != itemOptionValue {
+			return errors.New("no valid value for entropy")
+		}
+		e, err := parseEntropy(nextItem.value)
+		if err != nil {
+			return fmt.Errorf("error parsing entropy: %v", err)
+		}
+		e.DataPosition = st.dataPosition
+		e.FrameName = st.frameName
+		e.DataDirection = st.dataDirection
+		e.DataInstance = st.dataInstance
+		e.Transforms = st.cloneTransforms()
+		r.Matchers = append(r.Matchers, e)
+	case key.value == "absent":
+		nextItem := l.nextItem()
+		var orElse bool
+		switch nextItem.typ {
+		case itemOptionNoValue:
+		case itemOptionValue:
+			if strings.TrimSpace(nextItem.value) != "or_else" {
+				return fmt.Errorf("invalid value %q for absent", nextItem.value)
+			}
+			orElse = true
+		default:
+			return fmt.Errorf("invalid value %q for absent", nextItem.value)
+		}
+		r.Matchers = append(r.Matchers, &Absent{
+			DataPosition:  st.dataPosition,
+			FrameName:     st.frameName,
+			DataDirection: st.dataDirection,
+			DataInstance:  st.dataInstance,
+			Transforms:    st.cloneTransforms(),
+			OrElse:        orElse,
+		})
 	default:
 		return &UnsupportedOptionError{
 			Options: []string{key.value},

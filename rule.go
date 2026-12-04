@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -71,6 +72,10 @@ type Rule struct {
 	Xbits []*Xbit
 	// Flowints is a slice of Flowint
 	Flowints []*Flowint
+	// Hostbits is a slice of Hostbit.
+	Hostbits []*Hostbit
+	// IPReps is a slice of IPRep.
+	IPReps []*IPRep
 	// Matchers are internally used to ensure relative matches are printed correctly.
 	// Make this private before checkin?
 	Matchers Matchers
@@ -85,11 +90,13 @@ type orderedMatcher interface {
 // Matchers allows for a Stringer on []orderedMatcher.
 type Matchers []orderedMatcher
 
-// stickyPos describes a sticky buffer position, optional frame name, and optional direction.
+// stickyPos describes a sticky buffer position, optional frame name, optional direction,
+// and which back to back selection of a multi-buffer it is.
 type stickyPos struct {
 	pos       DataPos
 	frameName string
 	direction string
+	instance  int
 }
 
 // String returns the rule representation of a sticky buffer selector
@@ -135,6 +142,24 @@ type Xbit struct {
 	// Expire should be an int, default 0 value makes stringer difficult because this is an
 	// optional parameter. If we can confirm that this must be > 0 we can convert to int.
 	Expire string
+}
+
+// Hostbit describes a hostbit. A hostbit consists of an Action, a Name and an optional Direction.
+type Hostbit struct {
+	Action    string
+	Name      string
+	Direction string
+}
+
+// IPRep describes an iprep option.
+type IPRep struct {
+	// Side is the address to check: any, src, dst or both.
+	Side     string
+	Category string
+	// Operator is a comparison operator (e.g. >) or isset/isnotset.
+	Operator string
+	// Score is empty when Operator is isset or isnotset.
+	Score string
 }
 
 // Metadatas allows for a Stringer on []*Metadata
@@ -300,120 +325,118 @@ const (
 	http2HeaderValue
 	// Open-ended Frame Sticky Buffer
 	framePos
-	// DNP3 Sticky Buffers
-	dnp3Data
 	// DNS Sticky Buffers
-	dnsAdditionalsRrname
-	dnsAnswerName
+	dnsQueriesRrname
 	dnsAnswersRrname
 	dnsAuthoritiesRrname
-	dnsQueriesRrname
-	dnsQueryName
+	dnsAdditionalsRrname
 	dnsResponseRrname
-	// Email Sticky Buffers
-	emailCc
-	emailDate
-	emailFrom
-	emailMessageID
-	emailReceived
-	emailSubject
-	emailTo
-	emailURL
-	emailXMailer
-	// ENIP Sticky Buffers
-	enipProductName
-	enipServiceName
-	// File Sticky Buffers
-	fileName
-	// FTP Sticky Buffers
-	ftpCompletionCode
-	ftpReply
-	// IKE Sticky Buffers
-	ikeInitSPI
-	ikeKeyExchangePayload
-	ikeNoncePayload
-	ikeRespSPI
-	ikeVendor
-	// Kerberos Sticky Buffers
-	krb5Cname5
-	krb5Sname5
-	// LDAP Sticky Buffers
-	ldapRequestAttributeType
-	ldapRequestDN
-	ldapResponsesAttributeType
-	ldapResponsesDN
-	ldapResponsesMessage
+	dnsQueryName
+	dnsAnswerName
 	// mDNS Sticky Buffers
-	mdnsAdditionalsRrname
+	mdnsQueriesRrname
 	mdnsAnswersRrname
 	mdnsAuthoritiesRrname
-	mdnsQueriesRrname
+	mdnsAdditionalsRrname
 	mdnsResponseRrname
-	// MQTT Sticky Buffers
-	mqttConnectClientid
-	mqttConnectPassword5
-	mqttConnectProtocolString
-	mqttConnectUsername5
-	mqttConnectWillmessage
-	mqttConnectWilltopic
-	mqttPublishMessage5
-	mqttPublishTopic5
-	mqttSubscribeTopic
-	mqttUnsubscribeTopic
-	// NTP Sticky Buffers
-	ntpReferenceId
-	// PostgreSQL Sticky Buffers
-	pgsqlQuery
-	// RFB Sticky Buffers
-	rfbName
-	// SDP Sticky Buffers
-	sdpAttribute
-	sdpBandwidth
-	sdpConnectionData
-	sdpEmail
-	sdpEncryptionKey
-	sdpMediaConnectionData
-	sdpMediaEncryptionKey
-	sdpMediaMedia
-	sdpMediaMediaInfo
-	sdpOrigin
-	sdpPhoneNumber
-	sdpRepeatTime
-	sdpSessionInfo
-	sdpSessionName
-	sdpTime
-	sdpTimezone
-	sdpUri
-	// SIP Sticky Buffers
-	sipContentLength
-	sipContentType
-	sipFrom
-	sipProtocol
-	sipRequestLine
-	sipResponseLine
-	sipStatCode
-	sipStatMsg
-	sipTo
-	sipUserAgent
-	sipVia
-	// SMB Sticky Buffers
+	// TLS Sticky Buffers
+	tlsSubjectAltName
+	tlsRandomTime
+	tlsRandomBytes
+	tlsALPN
+	// File, Kerberos & SMB Sticky Buffers
+	fileName
+	krb5Cname5
+	krb5Sname5
 	smbNamedPipe5
-	smbNtlmsspDomain
-	smbNtlmsspUser
 	smbShare5
-	// SMTP Sticky Buffers
+	smbNtlmsspUser
+	smbNtlmsspDomain
+	// Email Sticky Buffers
+	emailFrom
+	emailSubject
+	emailTo
+	emailCc
+	emailDate
+	emailMessageID
+	emailXMailer
+	emailURL
+	emailReceived
+	// SMTP, FTP & PGSQL Sticky Buffers
 	smtpHelo
 	smtpMailFrom
-	smtpRcptTo5
-	// SNMP Sticky Buffers
-	snmpUsm
-	// TLS Sticky Buffers
-	tlsAlpn
-	tlsRandomBytes
-	tlsRandomTime
-	tlsSubjectaltname
-	// WebSocket Sticky Buffers
-	websocketPayload5
+	smtpRcptTo
+	ftpCommand
+	ftpCommandData
+	ftpCompletionCode
+	ftpReply
+	pgsqlQuery
+	// LDAP Sticky Buffers
+	ldapRequestDN
+	ldapResponsesDN
+	ldapResponsesMessage
+	ldapRequestAttributeType
+	ldapResponsesAttributeType
+	// SIP Sticky Buffers
+	sipMethod
+	sipURI
+	sipRequestLine
+	sipStatCode
+	sipStatMsg
+	sipResponseLine
+	sipProtocol
+	sipFrom
+	sipTo
+	sipVia
+	sipUserAgent
+	sipContentType
+	sipContentLength
+	// SDP Sticky Buffers
+	sdpOrigin
+	sdpSessionName
+	sdpSessionInfo
+	sdpURI
+	sdpEmail
+	sdpPhoneNumber
+	sdpConnectionData
+	sdpBandwidth
+	sdpTime
+	sdpRepeatTime
+	sdpTimezone
+	sdpEncryptionKey
+	sdpAttribute
+	sdpMediaMedia
+	sdpMediaSessionInfo
+	sdpMediaMediaInfo
+	sdpMediaConnectionData
+	sdpMediaEncryptionKey
+	// WebSocket, NTP, SNMP, RFB Sticky Buffers
+	websocketPayload
+	ntpReferenceID
+	snmpUSM
+	rfbName
+	// IKE Sticky Buffers
+	ikeInitSPI
+	ikeRespSPI
+	ikeVendor
+	ikeKeyExchangePayload
+	ikeNoncePayload
+	// MQTT Sticky Buffers
+	mqttConnectClientID
+	mqttConnectPassword
+	mqttConnectProtocolString
+	mqttConnectUsername
+	mqttConnectWillMessage
+	mqttConnectWillTopic
+	mqttPublishMessage
+	mqttPublishTopic
+	mqttSubscribeTopic
+	mqttUnsubscribeTopic
+	// DNP3 & ENIP Sticky Buffers
+	dnp3Data
+	dnp3Data8
+	enipProductName
+	enipServiceName
 )
 
 // Contains both Suricata 4.x and 5.0 buffers. Some day we'll deprecate the 4.x ones.
@@ -553,122 +576,118 @@ var stickyBuffers = map[DataPos]string{
 	http2HeaderValue: "http2.header_value",
 	// Open-ended Frame Sticky Buffer
 	framePos: "frame",
-	// DNP3 Sticky Buffers
-	dnp3Data: "dnp3.data",
 	// DNS Sticky Buffers
-	dnsAdditionalsRrname: "dns.additionals.rrname",
-	dnsAnswerName:        "dns.answer.name",
+	dnsQueriesRrname:     "dns.queries.rrname",
 	dnsAnswersRrname:     "dns.answers.rrname",
 	dnsAuthoritiesRrname: "dns.authorities.rrname",
-	dnsQueriesRrname:     "dns.queries.rrname",
-	dnsQueryName:         "dns.query.name",
+	dnsAdditionalsRrname: "dns.additionals.rrname",
 	dnsResponseRrname:    "dns.response.rrname",
-	// Email Sticky Buffers
-	emailCc:        "email.cc",
-	emailDate:      "email.date",
-	emailFrom:      "email.from",
-	emailMessageID: "email.message_id",
-	emailReceived:  "email.received",
-	emailSubject:   "email.subject",
-	emailTo:        "email.to",
-	emailURL:       "email.url",
-	emailXMailer:   "email.x_mailer",
-	// ENIP Sticky Buffers
-	enipProductName: "enip.product_name",
-	enipServiceName: "enip.service_name",
-	// File Sticky Buffers
-	fileName: "file.name",
-	// FTP Sticky Buffers
-	ftpCompletionCode: "ftp.completion_code",
-	ftpReply:          "ftp.reply",
-	// IKE Sticky Buffers
-	ikeInitSPI:            "ike.init_spi",
-	ikeKeyExchangePayload: "ike.key_exchange_payload",
-	ikeNoncePayload:       "ike.nonce_payload",
-	ikeRespSPI:            "ike.resp_spi",
-	ikeVendor:             "ike.vendor",
-	// Kerberos Sticky Buffers
-	krb5Cname5: "krb5.cname",
-	krb5Sname5: "krb5.sname",
-	// LDAP Sticky Buffers
-	ldapRequestAttributeType:   "ldap.request.attribute_type",
-	ldapRequestDN:              "ldap.request.dn",
-	ldapResponsesAttributeType: "ldap.responses.attribute_type",
-	ldapResponsesDN:            "ldap.responses.dn",
-	ldapResponsesMessage:       "ldap.responses.message",
+	dnsQueryName:         "dns.query.name",
+	dnsAnswerName:        "dns.answer.name",
 	// mDNS Sticky Buffers
-	mdnsAdditionalsRrname: "mdns.additionals.rrname",
+	mdnsQueriesRrname:     "mdns.queries.rrname",
 	mdnsAnswersRrname:     "mdns.answers.rrname",
 	mdnsAuthoritiesRrname: "mdns.authorities.rrname",
-	mdnsQueriesRrname:     "mdns.queries.rrname",
+	mdnsAdditionalsRrname: "mdns.additionals.rrname",
 	mdnsResponseRrname:    "mdns.response.rrname",
-	// MQTT Sticky Buffers
-	mqttConnectClientid:       "mqtt.connect.clientid",
-	mqttConnectPassword5:      "mqtt.connect.password",
-	mqttConnectProtocolString: "mqtt.connect.protocol_string",
-	mqttConnectUsername5:      "mqtt.connect.username",
-	mqttConnectWillmessage:    "mqtt.connect.willmessage",
-	mqttConnectWilltopic:      "mqtt.connect.willtopic",
-	mqttPublishMessage5:       "mqtt.publish.message",
-	mqttPublishTopic5:         "mqtt.publish.topic",
-	mqttSubscribeTopic:        "mqtt.subscribe.topic",
-	mqttUnsubscribeTopic:      "mqtt.unsubscribe.topic",
-	// NTP Sticky Buffers
-	ntpReferenceId: "ntp.reference_id",
-	// PostgreSQL Sticky Buffers
-	pgsqlQuery: "pgsql.query",
-	// RFB Sticky Buffers
-	rfbName: "rfb.name",
-	// SDP Sticky Buffers
-	sdpAttribute:           "sdp.attribute",
-	sdpBandwidth:           "sdp.bandwidth",
-	sdpConnectionData:      "sdp.connection_data",
-	sdpEmail:               "sdp.email",
-	sdpEncryptionKey:       "sdp.encryption_key",
-	sdpMediaConnectionData: "sdp.media.connection_data",
-	sdpMediaEncryptionKey:  "sdp.media.encryption_key",
-	sdpMediaMedia:          "sdp.media.media",
-	sdpMediaMediaInfo:      "sdp.media.media_info",
-	sdpOrigin:              "sdp.origin",
-	sdpPhoneNumber:         "sdp.phone_number",
-	sdpRepeatTime:          "sdp.repeat_time",
-	sdpSessionInfo:         "sdp.session_info",
-	sdpSessionName:         "sdp.session_name",
-	sdpTime:                "sdp.time",
-	sdpTimezone:            "sdp.timezone",
-	sdpUri:                 "sdp.uri",
+	// TLS Sticky Buffers
+	tlsSubjectAltName: "tls.subjectaltname",
+	tlsRandomTime:     "tls.random_time",
+	tlsRandomBytes:    "tls.random_bytes",
+	tlsALPN:           "tls.alpn",
+	// File, Kerberos & SMB Sticky Buffers
+	fileName:         "file.name",
+	krb5Cname5:       "krb5.cname",
+	krb5Sname5:       "krb5.sname",
+	smbNamedPipe5:    "smb.named_pipe",
+	smbShare5:        "smb.share",
+	smbNtlmsspUser:   "smb.ntlmssp_user",
+	smbNtlmsspDomain: "smb.ntlmssp_domain",
+	// Email Sticky Buffers
+	emailFrom:      "email.from",
+	emailSubject:   "email.subject",
+	emailTo:        "email.to",
+	emailCc:        "email.cc",
+	emailDate:      "email.date",
+	emailMessageID: "email.message_id",
+	emailXMailer:   "email.x_mailer",
+	emailURL:       "email.url",
+	emailReceived:  "email.received",
+	// SMTP, FTP & PGSQL Sticky Buffers
+	smtpHelo:          "smtp.helo",
+	smtpMailFrom:      "smtp.mail_from",
+	smtpRcptTo:        "smtp.rcpt_to",
+	ftpCommand:        "ftp.command",
+	ftpCommandData:    "ftp.command_data",
+	ftpCompletionCode: "ftp.completion_code",
+	ftpReply:          "ftp.reply",
+	pgsqlQuery:        "pgsql.query",
+	// LDAP Sticky Buffers
+	ldapRequestDN:              "ldap.request.dn",
+	ldapResponsesDN:            "ldap.responses.dn",
+	ldapResponsesMessage:       "ldap.responses.message",
+	ldapRequestAttributeType:   "ldap.request.attribute_type",
+	ldapResponsesAttributeType: "ldap.responses.attribute_type",
 	// SIP Sticky Buffers
-	sipContentLength: "sip.content_length",
-	sipContentType:   "sip.content_type",
-	sipFrom:          "sip.from",
-	sipProtocol:      "sip.protocol",
+	sipMethod:        "sip.method",
+	sipURI:           "sip.uri",
 	sipRequestLine:   "sip.request_line",
-	sipResponseLine:  "sip.response_line",
 	sipStatCode:      "sip.stat_code",
 	sipStatMsg:       "sip.stat_msg",
+	sipResponseLine:  "sip.response_line",
+	sipProtocol:      "sip.protocol",
+	sipFrom:          "sip.from",
 	sipTo:            "sip.to",
-	sipUserAgent:     "sip.user_agent",
 	sipVia:           "sip.via",
-	// SMB Sticky Buffers
-	smbNamedPipe5:    "smb.named_pipe",
-	smbNtlmsspDomain: "smb.ntlmssp_domain",
-	smbNtlmsspUser:   "smb.ntlmssp_user",
-	smbShare5:        "smb.share",
-	// SMTP Sticky Buffers
-	smtpHelo:     "smtp.helo",
-	smtpMailFrom: "smtp.mail_from",
-	smtpRcptTo5:  "smtp.rcpt_to",
-	// SNMP Sticky Buffers
-	snmpUsm: "snmp.usm",
-	// TLS Sticky Buffers
-	tlsAlpn:           "tls.alpn",
-	tlsRandomBytes:    "tls.random_bytes",
-	tlsRandomTime:     "tls.random_time",
-	tlsSubjectaltname: "tls.subjectaltname",
-	// WebSocket Sticky Buffers
-	websocketPayload5: "websocket.payload",
-
-	// SMB - Documentation lacking. Unknown.
+	sipUserAgent:     "sip.user_agent",
+	sipContentType:   "sip.content_type",
+	sipContentLength: "sip.content_length",
+	// SDP Sticky Buffers
+	sdpOrigin:              "sdp.origin",
+	sdpSessionName:         "sdp.session_name",
+	sdpSessionInfo:         "sdp.session_info",
+	sdpURI:                 "sdp.uri",
+	sdpEmail:               "sdp.email",
+	sdpPhoneNumber:         "sdp.phone_number",
+	sdpConnectionData:      "sdp.connection_data",
+	sdpBandwidth:           "sdp.bandwidth",
+	sdpTime:                "sdp.time",
+	sdpRepeatTime:          "sdp.repeat_time",
+	sdpTimezone:            "sdp.timezone",
+	sdpEncryptionKey:       "sdp.encryption_key",
+	sdpAttribute:           "sdp.attribute",
+	sdpMediaMedia:          "sdp.media.media",
+	sdpMediaSessionInfo:    "sdp.media.session_info",
+	sdpMediaMediaInfo:      "sdp.media.media_info",
+	sdpMediaConnectionData: "sdp.media.connection_data",
+	sdpMediaEncryptionKey:  "sdp.media.encryption_key",
+	// WebSocket, NTP, SNMP, RFB Sticky Buffers
+	websocketPayload: "websocket.payload",
+	ntpReferenceID:   "ntp.reference_id",
+	snmpUSM:          "snmp.usm",
+	rfbName:          "rfb.name",
+	// IKE Sticky Buffers
+	ikeInitSPI:            "ike.init_spi",
+	ikeRespSPI:            "ike.resp_spi",
+	ikeVendor:             "ike.vendor",
+	ikeKeyExchangePayload: "ike.key_exchange_payload",
+	ikeNoncePayload:       "ike.nonce_payload",
+	// MQTT Sticky Buffers
+	mqttConnectClientID:       "mqtt.connect.clientid",
+	mqttConnectPassword:       "mqtt.connect.password",
+	mqttConnectProtocolString: "mqtt.connect.protocol_string",
+	mqttConnectUsername:       "mqtt.connect.username",
+	mqttConnectWillMessage:    "mqtt.connect.willmessage",
+	mqttConnectWillTopic:      "mqtt.connect.willtopic",
+	mqttPublishMessage:        "mqtt.publish.message",
+	mqttPublishTopic:          "mqtt.publish.topic",
+	mqttSubscribeTopic:        "mqtt.subscribe.topic",
+	mqttUnsubscribeTopic:      "mqtt.unsubscribe.topic",
+	// DNP3 & ENIP Sticky Buffers
+	dnp3Data:        "dnp3_data",
+	dnp3Data8:       "dnp3.data",
+	enipProductName: "enip.product_name",
+	enipServiceName: "enip.service_name",
 }
 
 func (d DataPos) String() string {
@@ -717,6 +736,19 @@ func (ts Transforms) String() string {
 	return strings.Join(parts, " ")
 }
 
+// hasPrefix reports whether prefix is the leading part of ts.
+func (ts Transforms) hasPrefix(prefix Transforms) bool {
+	if len(prefix) > len(ts) {
+		return false
+	}
+	for i, t := range prefix {
+		if *t != *ts[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // Content describes a rule content. A content is composed of a pattern followed by options.
 type Content struct {
 	// DataPosition defaults to pkt_data state, can be modified to apply to file_data, base64_data locations.
@@ -726,6 +758,9 @@ type Content struct {
 	FrameName string
 	// DataDirection holds an optional sticky buffer direction modifier ("to_server" or "to_client").
 	DataDirection string
+	// DataInstance is incremented each time a multi-buffer (e.g. dns.query) is selected again right
+	// after itself; Suricata 7+ matches each selection against a separate instance of the buffer.
+	DataInstance int
 	// FastPattern settings for the content.
 	FastPattern FastPattern
 	// Pattern is the pattern match of a content (e.g. HTTP in content:"HTTP").
@@ -820,6 +855,7 @@ type ByteMatch struct {
 	DataPosition  DataPos
 	FrameName     string
 	DataDirection string
+	DataInstance  int
 	// Kind is a specific operation type we're taking.
 	Kind byteMatchType
 	// Negate indicates negation of a value, currently only used for isdataat.
@@ -914,6 +950,7 @@ type LenMatch struct {
 	DataPosition  DataPos
 	FrameName     string
 	DataDirection string
+	DataInstance  int
 	Kind          lenMatchType
 	Min           int
 	Max           int
@@ -929,6 +966,7 @@ type PCRE struct {
 	DataPosition  DataPos
 	FrameName     string
 	DataDirection string
+	DataInstance  int
 	Pattern       []byte
 	Negate        bool
 	Options       []byte
@@ -940,6 +978,7 @@ type Dataset struct {
 	DataPosition  DataPos
 	FrameName     string
 	DataDirection string
+	DataInstance  int
 	Transforms    Transforms
 	Cmd           string
 	Name          string
@@ -951,11 +990,45 @@ type DataRep struct {
 	DataPosition  DataPos
 	FrameName     string
 	DataDirection string
+	DataInstance  int
 	Transforms    Transforms
 	Name          string
 	Operator      string
 	Value         int
 	Options       []string
+}
+
+// Absent describes a Suricata absent sticky-buffer rule option (e.g. "absent;" or "absent:or_else;").
+type Absent struct {
+	DataPosition  DataPos
+	FrameName     string
+	DataDirection string
+	DataInstance  int
+	Transforms    Transforms
+	OrElse        bool
+}
+
+// Entropy describes a Suricata entropy rule option (e.g. "entropy:bytes 16, offset 4, value > 5;").
+// It is evaluated on the active sticky buffer, so it is kept as an ordered matcher.
+type Entropy struct {
+	DataPosition  DataPos
+	FrameName     string
+	DataDirection string
+	DataInstance  int
+	Transforms    Transforms
+	// Bytes is the number of bytes to inspect. 0 inspects the rest of the buffer.
+	Bytes int
+	// Offset is where inspection starts within the buffer.
+	Offset int
+	// Operator compares the calculated entropy with Value: "" (equality, no operator written),
+	// "=", "!=", "<", "<=", ">" or ">=". It is "<>" for a match strictly between Min and Max,
+	// and "!<>" for a match outside of that range.
+	Operator string
+	// Value is the entropy value compared with when Operator is not a range.
+	Value float64
+	// Min and Max are the bounds of a range comparison.
+	Min float64
+	Max float64
 }
 
 // FastPattern describes various properties of a fast_pattern value for a content.
@@ -1137,6 +1210,28 @@ func (r *Rule) DataReps() []*DataRep {
 	return drs
 }
 
+// Absents returns all *Absent for a rule.
+func (r *Rule) Absents() []*Absent {
+	var as []*Absent
+	for _, m := range r.Matchers {
+		if a, ok := m.(*Absent); ok {
+			as = append(as, a)
+		}
+	}
+	return as
+}
+
+// Entropies returns all *Entropy for a rule.
+func (r *Rule) Entropies() []*Entropy {
+	var es []*Entropy
+	for _, m := range r.Matchers {
+		if e, ok := m.(*Entropy); ok {
+			es = append(es, e)
+		}
+	}
+	return es
+}
+
 // String returns a string for a Dataset.
 func (d Dataset) String() string {
 	var s strings.Builder
@@ -1149,7 +1244,7 @@ func (d Dataset) String() string {
 }
 
 func (d Dataset) stickyPos() stickyPos {
-	return stickyPos{pos: d.DataPosition, frameName: d.FrameName, direction: d.DataDirection}
+	return stickyPos{pos: d.DataPosition, frameName: d.FrameName, direction: d.DataDirection, instance: d.DataInstance}
 }
 
 func (d Dataset) transforms() Transforms {
@@ -1168,16 +1263,67 @@ func (d DataRep) String() string {
 }
 
 func (d DataRep) stickyPos() stickyPos {
-	return stickyPos{pos: d.DataPosition, frameName: d.FrameName, direction: d.DataDirection}
+	return stickyPos{pos: d.DataPosition, frameName: d.FrameName, direction: d.DataDirection, instance: d.DataInstance}
 }
 
 func (d DataRep) transforms() Transforms {
 	return d.Transforms
 }
 
+// String returns a string for an Absent matcher.
+func (a Absent) String() string {
+	if a.OrElse {
+		return "absent:or_else;"
+	}
+	return "absent;"
+}
+
+func (a Absent) stickyPos() stickyPos {
+	return stickyPos{pos: a.DataPosition, frameName: a.FrameName, direction: a.DataDirection, instance: a.DataInstance}
+}
+
+func (a Absent) transforms() Transforms {
+	return a.Transforms
+}
+
+// String returns a string for an Entropy matcher.
+func (e Entropy) String() string {
+	var parts []string
+	if e.Bytes != 0 {
+		parts = append(parts, fmt.Sprintf("bytes %d", e.Bytes))
+	}
+	if e.Offset != 0 {
+		parts = append(parts, fmt.Sprintf("offset %d", e.Offset))
+	}
+	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	switch e.Operator {
+	case "<>":
+		parts = append(parts, fmt.Sprintf("value %s-%s", f(e.Min), f(e.Max)))
+	case "!<>":
+		parts = append(parts, fmt.Sprintf("value !%s-%s", f(e.Min), f(e.Max)))
+	case "":
+		parts = append(parts, fmt.Sprintf("value %s", f(e.Value)))
+	default:
+		parts = append(parts, fmt.Sprintf("value %s %s", e.Operator, f(e.Value)))
+	}
+	return fmt.Sprintf("entropy:%s;", strings.Join(parts, ", "))
+}
+
+func (e Entropy) stickyPos() stickyPos {
+	return stickyPos{pos: e.DataPosition, frameName: e.FrameName, direction: e.DataDirection, instance: e.DataInstance}
+}
+
+func (e Entropy) transforms() Transforms {
+	return e.Transforms
+}
+
 func netString(netPart []string) string {
 	var s strings.Builder
-	if len(netPart) > 1 {
+	// The parser keeps a list like [a,b] as the single item "a,b", so a single
+	// item can still be a list. Bracket it: unbracketed, a leading ! would only
+	// negate the first entry.
+	group := len(netPart) > 1 || (len(netPart) == 1 && strings.Contains(netPart[0], ","))
+	if group {
 		fmt.Fprintf(&s, "[")
 	}
 	for i, n := range netPart {
@@ -1186,7 +1332,7 @@ func netString(netPart []string) string {
 			fmt.Fprintf(&s, ",")
 		}
 	}
-	if len(netPart) > 1 {
+	if group {
 		fmt.Fprintf(&s, "]")
 	}
 	return s.String()
@@ -1235,10 +1381,14 @@ func (f FastPattern) String() string {
 
 // String returns a string for a ContentOption.
 func (co ContentOption) String() string {
-	if inSlice(co.Name, []string{"depth", "distance", "offset", "within"}) {
+	switch {
+	case inSlice(co.Name, []string{"depth", "distance", "offset", "within"}):
 		return fmt.Sprintf("%s:%v;", co.Name, co.Value)
+	case co.Name == "replace":
+		return fmt.Sprintf(`%s:"%s";`, co.Name, co.Value)
+	default:
+		return fmt.Sprintf("%s;", co.Name)
 	}
-	return fmt.Sprintf("%s;", co.Name)
 }
 
 // String returns a string for a Reference.
@@ -1264,7 +1414,7 @@ func (c Content) String() string {
 }
 
 func (c Content) stickyPos() stickyPos {
-	return stickyPos{pos: c.DataPosition, frameName: c.FrameName, direction: c.DataDirection}
+	return stickyPos{pos: c.DataPosition, frameName: c.FrameName, direction: c.DataDirection, instance: c.DataInstance}
 }
 
 func (c Content) transforms() Transforms {
@@ -1343,7 +1493,7 @@ func (b ByteMatch) String() string {
 }
 
 func (b ByteMatch) stickyPos() stickyPos {
-	return stickyPos{pos: b.DataPosition, frameName: b.FrameName, direction: b.DataDirection}
+	return stickyPos{pos: b.DataPosition, frameName: b.FrameName, direction: b.DataDirection, instance: b.DataInstance}
 }
 
 func (b ByteMatch) transforms() Transforms {
@@ -1370,7 +1520,7 @@ func (i LenMatch) String() string {
 }
 
 func (i LenMatch) stickyPos() stickyPos {
-	return stickyPos{pos: i.DataPosition, frameName: i.FrameName, direction: i.DataDirection}
+	return stickyPos{pos: i.DataPosition, frameName: i.FrameName, direction: i.DataDirection, instance: i.DataInstance}
 }
 
 func (i LenMatch) transforms() Transforms {
@@ -1549,7 +1699,7 @@ func (p PCRE) String() string {
 }
 
 func (p PCRE) stickyPos() stickyPos {
-	return stickyPos{pos: p.DataPosition, frameName: p.FrameName, direction: p.DataDirection}
+	return stickyPos{pos: p.DataPosition, frameName: p.FrameName, direction: p.DataDirection, instance: p.DataInstance}
 }
 
 func (p PCRE) transforms() Transforms {
@@ -1595,6 +1745,31 @@ func (xb Xbit) String() string {
 	return s.String()
 }
 
+// String returns a string for a Hostbit.
+func (hb Hostbit) String() string {
+	var s strings.Builder
+	fmt.Fprintf(&s, "hostbits:%s", hb.Action)
+	if hb.Name != "" {
+		fmt.Fprintf(&s, ",%s", hb.Name)
+	}
+	if hb.Direction != "" {
+		fmt.Fprintf(&s, ",%s", hb.Direction)
+	}
+	fmt.Fprintf(&s, ";")
+	return s.String()
+}
+
+// String returns a string for an IPRep.
+func (ir IPRep) String() string {
+	var s strings.Builder
+	fmt.Fprintf(&s, "iprep:%s,%s,%s", ir.Side, ir.Category, ir.Operator)
+	if ir.Score != "" {
+		fmt.Fprintf(&s, ",%s", ir.Score)
+	}
+	fmt.Fprintf(&s, ";")
+	return s.String()
+}
+
 // String returns a string for all ordered matchers in a rule, including sticky buffers and transforms.
 func (ms Matchers) String() string {
 	if len(ms) < 1 {
@@ -1602,11 +1777,28 @@ func (ms Matchers) String() string {
 	}
 	var parts []string
 	curPos := stickyPos{pos: pktData}
+	var curTs Transforms
 	for _, m := range ms {
-		if sp := m.stickyPos(); sp != curPos {
-			curPos = sp
+		sp := m.stickyPos()
+		ts := m.transforms()
+		// Byte and length matchers don't record transforms, they inspect whatever
+		// chain is active on the buffer, so only a buffer change affects them.
+		_, byteMatch := m.(*ByteMatch)
+		_, lenMatch := m.(*LenMatch)
+		switch {
+		case sp == curPos && (byteMatch || lenMatch):
+		case sp == curPos && ts.hasPrefix(curTs):
+			// Transforms accumulate on the active buffer, so a chain that extends
+			// the current one only needs the newly added transforms.
+			if len(ts) > len(curTs) {
+				parts = append(parts, ts[len(curTs):].String())
+			}
+			curTs = ts
+		default:
+			// A new buffer, or the chain was reset by selecting the buffer again.
+			curPos, curTs = sp, ts
 			parts = append(parts, sp.String())
-			if ts := m.transforms(); len(ts) > 0 {
+			if len(ts) > 0 {
 				parts = append(parts, ts.String())
 			}
 		}
@@ -1631,7 +1823,7 @@ func (r Rule) String() string {
 		fmt.Fprintf(&s, "-> ")
 	}
 
-	fmt.Fprintf(&s, `%s (msg:"%s"; `, r.Destination, r.Description)
+	fmt.Fprintf(&s, `%s (msg:"%s"; `, r.Destination, escapeMsg(r.Description))
 
 	// Pull flow out of tags if it exists, we like flow at the beginning of rules.
 	if v, ok := r.Tags["flow"]; ok {
@@ -1673,11 +1865,17 @@ func (r Rule) String() string {
 		fmt.Fprintf(&s, "%s ", r.Metas)
 	}
 
-	for k, v := range r.Tags {
+	// Sort the tag names so the output does not depend on map iteration order.
+	tagNames := make([]string, 0, len(r.Tags))
+	for k := range r.Tags {
 		if k == "flow" {
 			continue
 		}
-		fmt.Fprintf(&s, "%s:%s; ", k, v)
+		tagNames = append(tagNames, k)
+	}
+	sort.Strings(tagNames)
+	for _, k := range tagNames {
+		fmt.Fprintf(&s, "%s:%s; ", k, tagValue(k, r.Tags[k]))
 	}
 
 	for _, v := range r.Statements {
@@ -1696,6 +1894,14 @@ func (r Rule) String() string {
 		fmt.Fprintf(&s, "%s ", xb)
 	}
 
+	for _, hb := range r.Hostbits {
+		fmt.Fprintf(&s, "%s ", hb)
+	}
+
+	for _, ir := range r.IPReps {
+		fmt.Fprintf(&s, "%s ", ir)
+	}
+
 	for _, ref := range r.References {
 		fmt.Fprintf(&s, "%s ", ref)
 	}
@@ -1703,6 +1909,19 @@ func (r Rule) String() string {
 	fmt.Fprintf(&s, "sid:%d; rev:%d;)", r.SID, r.Revision)
 	return s.String()
 
+}
+
+// tagValue returns the rule text of a tag value. Suricata requires the
+// filemagic value to be double quoted (like tls.subject), so restore the
+// quotes the parser stripped, keeping a leading negation outside them.
+func tagValue(k, v string) string {
+	if k != "filemagic" {
+		return v
+	}
+	if strings.HasPrefix(v, "!") {
+		return `!"` + v[1:] + `"`
+	}
+	return `"` + v + `"`
 }
 
 // ToRegexp returns a string that can be used as a regular expression

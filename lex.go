@@ -37,7 +37,7 @@ func (i item) String() string {
 	case itemError:
 		return i.value
 	}
-	return fmt.Sprintf("%q: %s", i.typ, i.value)
+	return fmt.Sprintf("%v: %s", i.typ, i.value)
 }
 
 type itemType int
@@ -122,16 +122,6 @@ func (l *lexer) emit(t itemType, trimSpaces bool) {
 	if trimSpaces {
 		input = strings.TrimSpace(input)
 	}
-
-	// Whitespace between a string value's closing `"` and the `;` is not part of the value.
-	if t == itemOptionValueString {
-		if s := strings.TrimRightFunc(input, unicode.IsSpace); strings.HasSuffix(s, `"`) {
-			input = s
-		}
-	}
-
-	// This is a bit of a hack. We lex until `;` now so we end up with extra `"`.
-	input = strings.TrimSuffix(input, `"`)
 	l.items <- item{t, input}
 	l.start = l.pos
 }
@@ -430,13 +420,21 @@ func lexOptionValueString(l *lexer) stateFn {
 		switch l.next() {
 		case ';':
 			l.backup()
+			end := l.pos
+			trimmed := strings.TrimRightFunc(l.input[l.start:l.pos], unicode.IsSpace)
+			if strings.HasSuffix(trimmed, `"`) {
+				l.pos = l.start + len(trimmed) - 1
+			}
 			l.emit(itemOptionValueString, false)
+			l.pos = end
 			l.skipNext()
 			return lexOptionKey
 		case '\\':
 			escaped = !escaped
 			if l.next() != ';' || !escaped {
 				l.backup()
+			} else {
+				escaped = false
 			}
 		case eof:
 			return l.unexpectedEOF()
@@ -456,7 +454,7 @@ func lexOptionValue(l *lexer) stateFn {
 			l.skipNext()
 			return lexOptionKey
 		case '\\':
-			// An escaped `;` does not end the value.
+			// Like Suricata, a semicolon preceded by a backslash is part of the value.
 			if l.next() != ';' {
 				l.backup()
 			}

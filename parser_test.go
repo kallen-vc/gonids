@@ -42,6 +42,11 @@ func TestParseContent(t *testing.T) {
 			want:  []byte("ABCDE"),
 		},
 		{
+			name:  "hex digits split by spaces and commas",
+			input: "|4 1|B|43,44|",
+			want:  []byte("ABCD"),
+		},
+		{
 			name:  "contains hex pipe",
 			input: "A|7C|B",
 			want:  []byte("A|B"),
@@ -956,6 +961,172 @@ func TestParseFlowint(t *testing.T) {
 	}
 }
 
+func TestParseHostbit(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		input   string
+		want    *Hostbit
+		wantErr bool
+	}{
+		{
+			name:  "no direction",
+			input: "isset,compromised",
+			want: &Hostbit{
+				Action: "isset",
+				Name:   "compromised",
+			},
+		},
+		{
+			name:  "with direction",
+			input: "set,seen,dst",
+			want: &Hostbit{
+				Action:    "set",
+				Name:      "seen",
+				Direction: "dst",
+			},
+		},
+		{
+			name:  "funky spacing",
+			input: "  toggle  ,   foo,   both  ",
+			want: &Hostbit{
+				Action:    "toggle",
+				Name:      "foo",
+				Direction: "both",
+			},
+		},
+		{
+			name:  "noalert",
+			input: "noalert",
+			want: &Hostbit{
+				Action: "noalert",
+			},
+		},
+		// Errors
+		{
+			name:    "not valid action",
+			input:   "zoom,foo",
+			wantErr: true,
+		},
+		{
+			name:    "missing name",
+			input:   "set",
+			wantErr: true,
+		},
+		{
+			name:    "noalert with name",
+			input:   "noalert,foo",
+			wantErr: true,
+		},
+		{
+			name:    "xbits track syntax",
+			input:   "isset,compromised,track ip_src",
+			wantErr: true,
+		},
+		{
+			name:    "too many parts",
+			input:   "set,foo,src,60",
+			wantErr: true,
+		},
+	} {
+		got, err := parseHostbit(tt.input)
+		diff := pretty.Compare(got, tt.want)
+		if diff != "" || (err != nil) != tt.wantErr {
+			t.Fatalf("%s: gotErr:%#v, wantErr:%#v\n diff (-got +want):\n%s", tt.name, err, tt.wantErr, diff)
+		}
+	}
+}
+
+func TestParseIPRep(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		input   string
+		want    *IPRep
+		wantErr bool
+	}{
+		{
+			name:  "operator and score",
+			input: "src,CnC,>,30",
+			want: &IPRep{
+				Side:     "src",
+				Category: "CnC",
+				Operator: ">",
+				Score:    "30",
+			},
+		},
+		{
+			name:  "two char operator",
+			input: "any,BadHosts,>=,1",
+			want: &IPRep{
+				Side:     "any",
+				Category: "BadHosts",
+				Operator: ">=",
+				Score:    "1",
+			},
+		},
+		{
+			name:  "isset",
+			input: "dst,CnC,isset",
+			want: &IPRep{
+				Side:     "dst",
+				Category: "CnC",
+				Operator: "isset",
+			},
+		},
+		{
+			name:  "funky spacing",
+			input: " both , Spam , < , 10 ",
+			want: &IPRep{
+				Side:     "both",
+				Category: "Spam",
+				Operator: "<",
+				Score:    "10",
+			},
+		},
+		// Errors
+		{
+			name:    "invalid side",
+			input:   "foo,CnC,>,30",
+			wantErr: true,
+		},
+		{
+			name:    "missing category",
+			input:   "src,,>,30",
+			wantErr: true,
+		},
+		{
+			name:    "invalid operator",
+			input:   "src,CnC,~,30",
+			wantErr: true,
+		},
+		{
+			name:    "missing score",
+			input:   "src,CnC,>",
+			wantErr: true,
+		},
+		{
+			name:    "isset with score",
+			input:   "src,CnC,isset,30",
+			wantErr: true,
+		},
+		{
+			name:    "score out of range",
+			input:   "src,CnC,>,256",
+			wantErr: true,
+		},
+		{
+			name:    "too few parts",
+			input:   "src,CnC",
+			wantErr: true,
+		},
+	} {
+		got, err := parseIPRep(tt.input)
+		diff := pretty.Compare(got, tt.want)
+		if diff != "" || (err != nil) != tt.wantErr {
+			t.Fatalf("%s: gotErr:%#v, wantErr:%#v\n diff (-got +want):\n%s", tt.name, err, tt.wantErr, diff)
+		}
+	}
+}
+
 func TestParseRule(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -1361,6 +1532,44 @@ func TestParseRule(t *testing.T) {
 					&Content{
 						Pattern:      []byte("Server: Apache"),
 						DataPosition: httpResponseHeader,
+					},
+				},
+			},
+		},
+		{
+			name: "multi-buffer selected again",
+			rule: `alert dns any any -> any any (msg:"multi-buffer"; dns.query; content:"example"; dns.query; content:".com"; http.uri; content:"/a"; http.uri; content:"/b"; sid:6; rev:1;)`,
+			want: &Rule{
+				Action:   "alert",
+				Protocol: "dns",
+				Source: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				SID:         6,
+				Revision:    1,
+				Description: "multi-buffer",
+				Matchers: []orderedMatcher{
+					&Content{
+						Pattern:      []byte("example"),
+						DataPosition: dnsQuery5,
+					},
+					&Content{
+						Pattern:      []byte(".com"),
+						DataPosition: dnsQuery5,
+						DataInstance: 1,
+					},
+					&Content{
+						Pattern:      []byte("/a"),
+						DataPosition: httpURI,
+					},
+					&Content{
+						Pattern:      []byte("/b"),
+						DataPosition: httpURI,
 					},
 				},
 			},
@@ -2869,6 +3078,74 @@ func TestParseRule(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "hostbits",
+			rule: `alert tcp $HOME_NET any -> $EXTERNAL_NET any (msg:"Hostbits test"; hostbits:isset,compromised,src; hostbits:set,seen,dst; sid:1234; rev:2;)`,
+			want: &Rule{
+				Action:   "alert",
+				Protocol: "tcp",
+				Source: Network{
+					Nets:  []string{"$HOME_NET"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"$EXTERNAL_NET"},
+					Ports: []string{"any"},
+				},
+				SID:         1234,
+				Revision:    2,
+				Description: "Hostbits test",
+				Hostbits: []*Hostbit{
+					{
+						Action:    "isset",
+						Name:      "compromised",
+						Direction: "src",
+					},
+					{
+						Action:    "set",
+						Name:      "seen",
+						Direction: "dst",
+					},
+				},
+			},
+		},
+		{
+			name: "iprep",
+			rule: `alert ip $HOME_NET any -> $EXTERNAL_NET any (msg:"IPRep test"; iprep:src,CnC,>,30; iprep:dst,Spam,isset; sid:1234; rev:2;)`,
+			want: &Rule{
+				Action:   "alert",
+				Protocol: "ip",
+				Source: Network{
+					Nets:  []string{"$HOME_NET"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"$EXTERNAL_NET"},
+					Ports: []string{"any"},
+				},
+				SID:         1234,
+				Revision:    2,
+				Description: "IPRep test",
+				IPReps: []*IPRep{
+					{
+						Side:     "src",
+						Category: "CnC",
+						Operator: ">",
+						Score:    "30",
+					},
+					{
+						Side:     "dst",
+						Category: "Spam",
+						Operator: "isset",
+					},
+				},
+			},
+		},
+		{
+			name:    "hostbits xbits track syntax",
+			rule:    `alert tcp $HOME_NET any -> $EXTERNAL_NET any (msg:"bad hostbits"; hostbits:isset,compromised,track ip_src; sid:1234; rev:2;)`,
+			wantErr: true,
+		},
 		// Begin Suricata 5.0 features.
 		{
 			name: "startswith",
@@ -3137,6 +3414,30 @@ func TestParseRule(t *testing.T) {
 					Ports:       []string{"80,443,9000"},
 				},
 				Description: "negated port list",
+				Matchers: []orderedMatcher{
+					&Content{
+						Pattern: []byte("123"),
+					},
+				},
+				SID:      1,
+				Revision: 1,
+			},
+		},
+		{
+			name: "unbracketed lists negating the first entry",
+			rule: `pass tcp !10.0.0.1,10.0.0.2 any -> any !80,443 (msg:"unbracketed lists"; content:"123"; sid:1; rev:1;)`,
+			want: &Rule{
+				Action:   "pass",
+				Protocol: "tcp",
+				Source: Network{
+					Nets:  []string{"!10.0.0.1,10.0.0.2"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"!80,443"},
+				},
+				Description: "unbracketed lists",
 				Matchers: []orderedMatcher{
 					&Content{
 						Pattern: []byte("123"),
@@ -4141,6 +4442,25 @@ func TestParseRule(t *testing.T) {
 						Value:  "foo",
 					},
 				},
+			},
+		},
+		{
+			name: "test msg with escaped quotes and semicolon",
+			rule: `alert tcp $HOME_NET any -> any any (msg:"say \"hi\"\; C\\dir"; sid:27; rev:1;)`,
+			want: &Rule{
+				Action:   "alert",
+				Protocol: "tcp",
+				Source: Network{
+					Nets:  []string{"$HOME_NET"},
+					Ports: []string{"any"},
+				},
+				Destination: Network{
+					Nets:  []string{"any"},
+					Ports: []string{"any"},
+				},
+				SID:         27,
+				Revision:    1,
+				Description: `say "hi"; C\dir`,
 			},
 		},
 	} {
@@ -5215,6 +5535,627 @@ func TestParseDirectionalStickyBuffers(t *testing.T) {
 				if gotStr := got.String(); gotStr != tt.rule {
 					t.Errorf("got.String() = %q; want %q", gotStr, tt.rule)
 				}
+			}
+		})
+	}
+}
+
+func TestParseBypassAndAlertStatements(t *testing.T) {
+	for _, stmt := range []string{"bypass", "alert"} {
+		t.Run("statement_"+stmt, func(t *testing.T) {
+			ruleStr := `alert tcp any any -> any any (msg:"test ` + stmt + `"; content:"foo"; ` + stmt + `; sid:1; rev:1;)`
+			got, err := ParseRule(ruleStr)
+			if err != nil {
+				t.Fatalf("ParseRule(%q) unexpected error: %v", ruleStr, err)
+			}
+			if len(got.Statements) != 1 || got.Statements[0] != stmt {
+				t.Errorf("got.Statements = %v; want [%q]", got.Statements, stmt)
+			}
+			if gotStr := got.String(); gotStr != ruleStr {
+				t.Errorf("got.String() = %q; want %q", gotStr, ruleStr)
+			}
+		})
+	}
+}
+
+func TestParseAbsent(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		rule       string
+		wantOrElse bool
+		wantErr    bool
+	}{
+		{
+			name:       "absent_bare",
+			rule:       `alert http any any -> any any (msg:"HTTP request without User-Agent"; http.user_agent; absent; sid:1; rev:1;)`,
+			wantOrElse: false,
+		},
+		{
+			name:       "absent_or_else",
+			rule:       `alert http any any -> any any (msg:"HTTP user-agent absent or matching"; http.user_agent; absent:or_else; content:"curl"; sid:2; rev:1;)`,
+			wantOrElse: true,
+		},
+		{
+			name:    "absent_invalid_value",
+			rule:    `alert http any any -> any any (msg:"invalid absent"; http.user_agent; absent:invalid; sid:3; rev:1;)`,
+			wantErr: true,
+		},
+		{
+			name:    "absent_string_value_error",
+			rule:    `alert http any any -> any any (msg:"string absent"; http.user_agent; absent:"or_else"; sid:4; rev:1;)`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseRule(tt.rule)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseRule(%q) error = %v, wantErr %v", tt.rule, err, tt.wantErr)
+			}
+			if !tt.wantErr {
+				if len(got.Absents()) != 1 {
+					t.Fatalf("len(got.Absents()) = %d; want 1", len(got.Absents()))
+				}
+				if got.Absents()[0].OrElse != tt.wantOrElse {
+					t.Errorf("got.Absents()[0].OrElse = %v; want %v", got.Absents()[0].OrElse, tt.wantOrElse)
+				}
+				if gotStr := got.String(); gotStr != tt.rule {
+					t.Errorf("got.String() = %q; want %q", gotStr, tt.rule)
+				}
+			}
+		})
+	}
+}
+
+func TestParseOptionStringTrailingSpaces(t *testing.T) {
+	ruleStr := `alert http any any -> any any (msg:"test 7"; flow:to_server; http.uri; content:"/admin" ; sid:7; rev:1;)`
+	wantStr := `alert http any any -> any any (msg:"test 7"; flow:to_server; http.uri; content:"/admin"; sid:7; rev:1;)`
+	got, err := ParseRule(ruleStr)
+	if err != nil {
+		t.Fatalf("ParseRule(%q) unexpected error: %v", ruleStr, err)
+	}
+	if len(got.Contents()) != 1 || string(got.Contents()[0].Pattern) != "/admin" {
+		t.Errorf("got Contents = %v; want Pattern %q", got.Contents(), "/admin")
+	}
+	if gotStr := got.String(); gotStr != wantStr {
+		t.Errorf("got.String() = %q; want %q", gotStr, wantStr)
+	}
+}
+
+func TestParseSuricata8MetaAndCoreTags(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		key     string
+		val     string
+		rule    string
+		wantErr bool
+	}{
+		{
+			name: "config_tag",
+			key:  "config",
+			val:  "logging disable, type tx, scope tx",
+			rule: `config dns any any -> any any (msg:"disable dns tx logging"; dns.query; content:"google.com"; config:logging disable, type tx, scope tx; sid:1; rev:1;)`,
+		},
+		{
+			name: "rpc_tag",
+			key:  "rpc",
+			val:  "100003,*,3",
+			rule: `alert udp any any -> any 111 (msg:"RPC NFSv3"; rpc:100003,*,3; sid:4; rev:1;)`,
+		},
+		{
+			name: "app_layer_state_tag",
+			key:  "app-layer-state",
+			val:  "tls.handshake_done",
+			rule: `alert tls any any -> any any (msg:"TLS handshake done"; app-layer-state:tls.handshake_done; sid:5; rev:1;)`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseRule(tt.rule)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseRule(%q) error = %v, wantErr %v", tt.rule, err, tt.wantErr)
+			}
+			if !tt.wantErr {
+				if got.Tags[tt.key] != tt.val {
+					t.Errorf("got.Tags[%q] = %q; want %q", tt.key, got.Tags[tt.key], tt.val)
+				}
+				if gotStr := got.String(); gotStr != tt.rule {
+					t.Errorf("got.String() = %q; want %q", gotStr, tt.rule)
+				}
+			}
+		})
+	}
+}
+
+func TestHostbitsIPRepString(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		rule string
+	}{
+		{
+			name: "repeated hostbits",
+			rule: `alert tcp any any -> any any (msg:"repeated hostbits"; hostbits:isset,compromised,src; hostbits:set,seen,dst; sid:1; rev:1;)`,
+		},
+		{
+			name: "repeated iprep",
+			rule: `alert ip any any -> any any (msg:"repeated iprep"; iprep:src,CnC,>,30; iprep:dst,Spam,>,10; iprep:any,BadHosts,isset; sid:2; rev:1;)`,
+		},
+		{
+			name: "hostbits after content",
+			rule: `alert tcp any any -> any any (msg:"set hostbits"; content:"attack"; hostbits:set,attacker,src; sid:3; rev:1;)`,
+		},
+		{
+			name: "with tags and flowbits",
+			rule: `alert tcp any any -> any any (msg:"mixed"; priority:1; flowbits:set,foo; hostbits:noalert; hostbits:isset,bar; iprep:src,CnC,>,30; sid:4; rev:1;)`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseRule(tt.rule)
+			if err != nil {
+				t.Fatalf("ParseRule(%q) unexpected error: %v", tt.rule, err)
+			}
+			if gotStr := got.String(); gotStr != tt.rule {
+				t.Errorf("got.String() = %q; want %q", gotStr, tt.rule)
+			}
+		})
+	}
+}
+
+func TestParseReplaceContentOption(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		rule    string
+		wantErr bool
+	}{
+		{
+			name: "valid_replace",
+			rule: `alert tcp any any -> any 80 (msg:"replace foo with bar"; content:"foo"; replace:"bar"; sid:1; rev:1;)`,
+		},
+		{
+			name:    "replace_without_content",
+			rule:    `alert tcp any any -> any 80 (msg:"replace without content"; replace:"bar"; sid:2; rev:1;)`,
+			wantErr: true,
+		},
+		{
+			name:    "replace_without_quoted_string",
+			rule:    `alert tcp any any -> any 80 (msg:"replace unquoted"; content:"foo"; replace:bar; sid:3; rev:1;)`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseRule(tt.rule)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseRule(%q) error = %v, wantErr %v", tt.rule, err, tt.wantErr)
+			}
+			if !tt.wantErr {
+				if gotStr := got.String(); gotStr != tt.rule {
+					t.Errorf("got.String() = %q; want %q", gotStr, tt.rule)
+				}
+			}
+		})
+	}
+}
+
+func TestParseSuricata8ProtocolStickyBuffers(t *testing.T) {
+	buffers := []string{
+		// DNS
+		"dns.queries.rrname",
+		"dns.answers.rrname",
+		"dns.authorities.rrname",
+		"dns.additionals.rrname",
+		"dns.response.rrname",
+		"dns.query.name",
+		"dns.answer.name",
+		// mDNS
+		"mdns.queries.rrname",
+		"mdns.answers.rrname",
+		"mdns.authorities.rrname",
+		"mdns.additionals.rrname",
+		"mdns.response.rrname",
+		// TLS
+		"tls.subjectaltname",
+		"tls.random_time",
+		"tls.random_bytes",
+		"tls.alpn",
+		// File, Kerberos & SMB
+		"file.name",
+		"krb5.cname",
+		"krb5.sname",
+		"smb.named_pipe",
+		"smb.share",
+		"smb.ntlmssp_user",
+		"smb.ntlmssp_domain",
+		// Email
+		"email.from",
+		"email.subject",
+		"email.to",
+		"email.cc",
+		"email.date",
+		"email.message_id",
+		"email.x_mailer",
+		"email.url",
+		"email.received",
+		// SMTP, FTP & PGSQL
+		"smtp.helo",
+		"smtp.mail_from",
+		"smtp.rcpt_to",
+		"ftp.command",
+		"ftp.command_data",
+		"ftp.completion_code",
+		"ftp.reply",
+		"pgsql.query",
+		// LDAP
+		"ldap.request.dn",
+		"ldap.responses.dn",
+		"ldap.responses.message",
+		"ldap.request.attribute_type",
+		"ldap.responses.attribute_type",
+		// SIP
+		"sip.method",
+		"sip.uri",
+		"sip.request_line",
+		"sip.stat_code",
+		"sip.stat_msg",
+		"sip.response_line",
+		"sip.protocol",
+		"sip.from",
+		"sip.to",
+		"sip.via",
+		"sip.user_agent",
+		"sip.content_type",
+		"sip.content_length",
+		// SDP
+		"sdp.origin",
+		"sdp.session_name",
+		"sdp.session_info",
+		"sdp.uri",
+		"sdp.email",
+		"sdp.phone_number",
+		"sdp.connection_data",
+		"sdp.bandwidth",
+		"sdp.time",
+		"sdp.repeat_time",
+		"sdp.timezone",
+		"sdp.encryption_key",
+		"sdp.attribute",
+		"sdp.media.media",
+		"sdp.media.session_info",
+		"sdp.media.media_info",
+		"sdp.media.connection_data",
+		"sdp.media.encryption_key",
+		// WebSocket, NTP, SNMP, RFB
+		"websocket.payload",
+		"ntp.reference_id",
+		"snmp.usm",
+		"rfb.name",
+		// IKE
+		"ike.init_spi",
+		"ike.resp_spi",
+		"ike.vendor",
+		"ike.key_exchange_payload",
+		"ike.nonce_payload",
+		// MQTT
+		"mqtt.connect.clientid",
+		"mqtt.connect.password",
+		"mqtt.connect.protocol_string",
+		"mqtt.connect.username",
+		"mqtt.connect.willmessage",
+		"mqtt.connect.willtopic",
+		"mqtt.publish.message",
+		"mqtt.publish.topic",
+		"mqtt.subscribe.topic",
+		"mqtt.unsubscribe.topic",
+		// DNP3 & ENIP
+		"dnp3_data",
+		"dnp3.data",
+		"enip.product_name",
+		"enip.service_name",
+	}
+
+	for _, buf := range buffers {
+		t.Run(buf, func(t *testing.T) {
+			ruleStr := `alert tcp any any -> any any (msg:"test ` + buf + `"; ` + buf + `; content:"test"; sid:1; rev:1;)`
+			got, err := ParseRule(ruleStr)
+			if err != nil {
+				t.Fatalf("ParseRule(%q) unexpected error: %v", ruleStr, err)
+			}
+			if len(got.Contents()) != 1 {
+				t.Fatalf("len(got.Contents()) = %d; want 1", len(got.Contents()))
+			}
+			if gotBuf := got.Contents()[0].DataPosition.String(); gotBuf != buf {
+				t.Errorf("got DataPosition.String() = %q; want %q", gotBuf, buf)
+			}
+			if gotStr := got.String(); gotStr != ruleStr {
+				t.Errorf("got.String() = %q; want %q", gotStr, ruleStr)
+			}
+		})
+	}
+}
+
+func TestParseEntropyOptions(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		input   string
+		want    *Entropy
+		wantErr bool
+	}{
+		{
+			name:  "value only",
+			input: "value 7",
+			want:  &Entropy{Value: 7},
+		},
+		{
+			name:  "explicit equality",
+			input: "value = 4.037",
+			want:  &Entropy{Operator: "=", Value: 4.037},
+		},
+		{
+			name:  "operator without space",
+			input: "value <=4.037",
+			want:  &Entropy{Operator: "<=", Value: 4.037},
+		},
+		{
+			name:  "not equal",
+			input: "value != 7",
+			want:  &Entropy{Operator: "!=", Value: 7},
+		},
+		{
+			name:  "all options",
+			input: "bytes 4, offset 30, value > 7",
+			want:  &Entropy{Bytes: 4, Offset: 30, Operator: ">", Value: 7},
+		},
+		{
+			name:  "any order",
+			input: "value >= 6.5,offset 8 , bytes 4",
+			want:  &Entropy{Bytes: 4, Offset: 8, Operator: ">=", Value: 6.5},
+		},
+		{
+			name:  "documented defaults",
+			input: "bytes 0, offset 0,  value = 4.037",
+			want:  &Entropy{Operator: "=", Value: 4.037},
+		},
+		{
+			name:  "negative offset and leading dot",
+			input: "offset -10, value < .5",
+			want:  &Entropy{Offset: -10, Operator: "<", Value: 0.5},
+		},
+		{
+			name:  "range",
+			input: "value 4-6",
+			want:  &Entropy{Operator: "<>", Min: 4, Max: 6},
+		},
+		{
+			name:  "range with <> and spaces",
+			input: "value 4.5 <> 6",
+			want:  &Entropy{Operator: "<>", Min: 4.5, Max: 6},
+		},
+		{
+			name:  "negated range",
+			input: "value !4-6",
+			want:  &Entropy{Operator: "!<>", Min: 4, Max: 6},
+		},
+		{name: "empty", input: "", wantErr: true},
+		{name: "missing value", input: "bytes 16", wantErr: true},
+		{name: "offset only", input: "offset 100", wantErr: true},
+		{name: "empty value", input: "value", wantErr: true},
+		{name: "bare number", input: "7.01", wantErr: true},
+		{name: "no space after keyword", input: "value>=7", wantErr: true},
+		{name: "bad operator", input: "value ? 7.0", wantErr: true},
+		{name: "double equals", input: "value == 7", wantErr: true},
+		{name: "not a number", input: "value > high", wantErr: true},
+		{name: "trailing junk", input: "value 7 8", wantErr: true},
+		{name: "reversed range", input: "value 6-4", wantErr: true},
+		{name: "empty range", input: "value 4-4", wantErr: true},
+		{name: "duplicate value", input: "value 7, value 8", wantErr: true},
+		{name: "duplicate bytes", input: "bytes 1, bytes 2, value 7", wantErr: true},
+		{name: "non-integer bytes", input: "bytes 4.5, value 7", wantErr: true},
+		{name: "bytes out of range", input: "bytes 2147483648, value 7", wantErr: true},
+		{name: "offset too large", input: "offset 65536, value 7", wantErr: true},
+		{name: "offset too small", input: "offset -65536, value 7", wantErr: true},
+		{name: "unknown option", input: "bytes 1, offset 10, value 7.0, extra", wantErr: true},
+		{name: "empty option", input: "bytes 4,, value 7", wantErr: true},
+	} {
+		got, err := parseEntropy(tt.input)
+		diff := pretty.Compare(got, tt.want)
+		if diff != "" || (err != nil) != tt.wantErr {
+			t.Fatalf("%s: gotErr:%#v, wantErr:%#v\n diff (-got +want):\n%s", tt.name, err, tt.wantErr, diff)
+		}
+	}
+}
+
+func TestParseEntropy(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		rule    string
+		want    string
+		wantPos DataPos
+		wantErr bool
+	}{
+		{
+			name:    "entropy_file_data",
+			rule:    `alert http any any -> any any (msg:"entropy simple test"; file_data; entropy:value <= 4.037; sid:1; rev:1;)`,
+			want:    `alert http any any -> any any (msg:"entropy simple test"; file_data; entropy:value <= 4.037; sid:1; rev:1;)`,
+			wantPos: fileData,
+		},
+		{
+			name:    "entropy_before_other_buffer",
+			rule:    `alert http any any -> any any (msg:"entropy"; file_data; entropy:value >= 7.5; http.uri; content:"/a"; sid:2; rev:1;)`,
+			want:    `alert http any any -> any any (msg:"entropy"; file_data; entropy:value >= 7.5; http.uri; content:"/a"; sid:2; rev:1;)`,
+			wantPos: fileData,
+		},
+		{
+			name:    "entropy_with_transform",
+			rule:    `alert http any any -> any any (msg:"entropy"; http.uri; from_base64; entropy:bytes 16, value > 5; http.method; content:"GET"; sid:3; rev:1;)`,
+			want:    `alert http any any -> any any (msg:"entropy"; http.uri; from_base64; entropy:bytes 16, value > 5; http.method; content:"GET"; sid:3; rev:1;)`,
+			wantPos: httpURI,
+		},
+		{
+			name:    "entropy_range_options_reordered",
+			rule:    `alert http any any -> any any (msg:"entropy"; file.data; entropy:value !4-6.5, offset 8, bytes 4; sid:5; rev:1;)`,
+			want:    `alert http any any -> any any (msg:"entropy"; file.data; entropy:bytes 4, offset 8, value !4-6.5; sid:5; rev:1;)`,
+			wantPos: fileData5,
+		},
+		{
+			name:    "entropy_no_value",
+			rule:    `alert http any any -> any any (msg:"entropy"; file_data; entropy; sid:4; rev:1;)`,
+			wantErr: true,
+		},
+		{
+			name:    "entropy_invalid_value",
+			rule:    `alert http any any -> any any (msg:"entropy"; file_data; entropy:value ? 7; sid:6; rev:1;)`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseRule(tt.rule)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseRule(%q) error = %v, wantErr %v", tt.rule, err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if len(got.Entropies()) != 1 {
+				t.Fatalf("len(got.Entropies()) = %d; want 1", len(got.Entropies()))
+			}
+			if pos := got.Entropies()[0].DataPosition; pos != tt.wantPos {
+				t.Errorf("got.Entropies()[0].DataPosition = %v; want %v", pos, tt.wantPos)
+			}
+			if _, ok := got.Tags["entropy"]; ok {
+				t.Errorf("entropy should not be stored in Tags")
+			}
+			if gotStr := got.String(); gotStr != tt.want {
+				t.Errorf("got.String() = %q; want %q", gotStr, tt.want)
+			}
+		})
+	}
+}
+
+func TestMsgEscapeRoundTrip(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		description string
+		wantMsg     string
+	}{
+		{
+			name:        "backslash_before_semicolon",
+			description: `foo\; flowbits:noalert`,
+			wantMsg:     `msg:"foo\\\; flowbits:noalert";`,
+		},
+		{
+			name:        "trailing_backslash",
+			description: `C:\dir\`,
+			wantMsg:     `msg:"C:\\dir\\";`,
+		},
+		{
+			name:        "quotes_semicolon_and_backslash",
+			description: `say "hi"; C\dir`,
+			wantMsg:     `msg:"say \"hi\"\; C\\dir";`,
+		},
+		{
+			name:        "consecutive_semicolons",
+			description: `a;;b`,
+			wantMsg:     `msg:"a\;\;b";`,
+		},
+		{
+			name:        "backslash_before_quote",
+			description: `foo\"bar`,
+			wantMsg:     `msg:"foo\\\"bar";`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := &Rule{
+				Action:      "alert",
+				Protocol:    "tcp",
+				Source:      Network{Nets: []string{"any"}, Ports: []string{"any"}},
+				Destination: Network{Nets: []string{"any"}, Ports: []string{"any"}},
+				SID:         1,
+				Revision:    1,
+				Description: tt.description,
+			}
+			serialized := in.String()
+			if !strings.Contains(serialized, tt.wantMsg) {
+				t.Fatalf("Rule.String() = %q; want substring %q", serialized, tt.wantMsg)
+			}
+			got, err := ParseRule(serialized)
+			if err != nil {
+				t.Fatalf("ParseRule(%q) unexpected error: %v", serialized, err)
+			}
+			if diff := pretty.Compare(got, in); diff != "" {
+				t.Errorf("round-trip diff (-got +want):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestParseEntropyMultiBuffer(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		rule string
+	}{
+		{
+			name: "entropy_in_reselected_file_data",
+			rule: `alert http any any -> any any (msg:"entropy multi-buffer"; file_data; content:"a"; file_data; entropy:value > 5; sid:1; rev:1;)`,
+		},
+		{
+			name: "entropy_followed_by_content_in_reselected_dns_query",
+			rule: `alert dns any any -> any any (msg:"entropy multi-buffer"; dns.query; content:"a"; dns.query; entropy:value > 5; content:"b"; sid:2; rev:1;)`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseRule(tt.rule)
+			if err != nil {
+				t.Fatalf("ParseRule(%q) unexpected error: %v", tt.rule, err)
+			}
+			if len(got.Entropies()) != 1 {
+				t.Fatalf("len(got.Entropies()) = %d; want 1", len(got.Entropies()))
+			}
+			if got.Entropies()[0].DataInstance != 1 {
+				t.Errorf("got.Entropies()[0].DataInstance = %d; want 1", got.Entropies()[0].DataInstance)
+			}
+			if gotStr := got.String(); gotStr != tt.rule {
+				t.Errorf("got.String() = %q; want %q", gotStr, tt.rule)
+			}
+		})
+	}
+}
+
+func TestParseEntropyEmptyOptionError(t *testing.T) {
+	for _, input := range []string{"", "bytes 4,, value 7"} {
+		_, err := parseEntropy(input)
+		if err == nil {
+			t.Fatalf("parseEntropy(%q) expected error, got nil", input)
+		}
+		if !strings.Contains(err.Error(), "empty option in entropy") {
+			t.Errorf("parseEntropy(%q) error = %q; want substring %q", input, err.Error(), "empty option in entropy")
+		}
+	}
+}
+
+func TestParsePCREMultiBuffer(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		rule string
+	}{
+		{
+			name: "pcre_in_reselected_dns_query",
+			rule: `alert dns any any -> any any (msg:"pcre multi-buffer"; dns.query; content:"a"; dns.query; pcre:"/b/"; sid:1; rev:1;)`,
+		},
+		{
+			name: "pcre_followed_by_content_in_reselected_file_data",
+			rule: `alert http any any -> any any (msg:"pcre multi-buffer"; file_data; content:"a"; file_data; pcre:"/b/"; content:"c"; sid:2; rev:1;)`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseRule(tt.rule)
+			if err != nil {
+				t.Fatalf("ParseRule(%q) unexpected error: %v", tt.rule, err)
+			}
+			if len(got.PCREs()) != 1 {
+				t.Fatalf("len(got.PCREs()) = %d; want 1", len(got.PCREs()))
+			}
+			if got.PCREs()[0].DataInstance != 1 {
+				t.Errorf("got.PCREs()[0].DataInstance = %d; want 1", got.PCREs()[0].DataInstance)
+			}
+			if gotStr := got.String(); gotStr != tt.rule {
+				t.Errorf("got.String() = %q; want %q", gotStr, tt.rule)
 			}
 		})
 	}

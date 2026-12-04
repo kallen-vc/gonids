@@ -1,10 +1,11 @@
-/* Copyright 2016 Google Inc.
+/*
+	Copyright 2016 Google Inc.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -182,6 +183,26 @@ func TestLexer(t *testing.T) {
 			},
 		},
 		{
+			name:  "string value with spaces before semicolon",
+			input: `alert http any any -> any any (msg:"test 7" ; content:" /admin " ; sid:7;)`,
+			items: []item{
+				{itemAction, "alert"},
+				{itemProtocol, "http"},
+				{itemSourceAddress, "any"},
+				{itemSourcePort, "any"},
+				{itemDirection, "->"},
+				{itemDestinationAddress, "any"},
+				{itemDestinationPort, "any"},
+				{itemOptionKey, "msg"},
+				{itemOptionValueString, "test 7"},
+				{itemOptionKey, "content"},
+				{itemOptionValueString, " /admin "},
+				{itemOptionKey, "sid"},
+				{itemOptionValue, "7"},
+				{itemEOR, ""},
+			},
+		},
+		{
 			name:  "spaces in network component",
 			input: "alert tcp [1.1.1.1, 1.1.1.2] [80, 443] -> [2.2.2.2, 2.2.2.3] [8080, 8443] (key1:value1;)",
 			items: []item{
@@ -244,6 +265,42 @@ func TestLexer(t *testing.T) {
 				{itemDestinationPort, "21"},
 				{itemOptionKey, "content"},
 				{itemOptionValueString, `CWD C|3a|\\WINDOWS\\system32\\`},
+				{itemOptionKey, "sid"},
+				{itemOptionValue, "42"},
+				{itemEOR, ""},
+			},
+		},
+		{
+			name:  "escaped semicolon in unquoted value",
+			input: `alert http $HOME_NET any -> $EXTERNAL_NET any (filename:a\; noalert; sid:42;)`,
+			items: []item{
+				{itemAction, "alert"},
+				{itemProtocol, "http"},
+				{itemSourceAddress, "$HOME_NET"},
+				{itemSourcePort, "any"},
+				{itemDirection, "->"},
+				{itemDestinationAddress, "$EXTERNAL_NET"},
+				{itemDestinationPort, "any"},
+				{itemOptionKey, "filename"},
+				{itemOptionValue, `a\; noalert`},
+				{itemOptionKey, "sid"},
+				{itemOptionValue, "42"},
+				{itemEOR, ""},
+			},
+		},
+		{
+			name:  "consecutive escaped semicolons in quoted value",
+			input: `alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"a\;\;b"; sid:42;)`,
+			items: []item{
+				{itemAction, "alert"},
+				{itemProtocol, "http"},
+				{itemSourceAddress, "$HOME_NET"},
+				{itemSourcePort, "any"},
+				{itemDirection, "->"},
+				{itemDestinationAddress, "$EXTERNAL_NET"},
+				{itemDestinationPort, "any"},
+				{itemOptionKey, "msg"},
+				{itemOptionValueString, `a\;\;b`},
 				{itemOptionKey, "sid"},
 				{itemOptionValue, "42"},
 				{itemEOR, ""},
